@@ -13,7 +13,9 @@ __pycache__/
 *.so
 .Python
 *.egg-info/
-dist/
+# Keep the prebuilt Nuitka executable for the runtime Dockerfile.
+dist/*
+!dist/garmin-mcp
 build/
 *.egg
 

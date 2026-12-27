@@ -9,10 +9,14 @@ This is a Model Context Protocol (MCP) server that connects to Garmin Connect an
 Use the root `Taskfile.yml` as the entry point for development tasks. Run `task --list` for the available commands. `task sync` installs dependencies, `task run` starts the server, `task auth` authenticates, `task test` runs offline tests, `task test:file -- <path>` runs selected tests, and `task typecheck` runs ty. Pass additional arguments after `--`. Run `task test:e2e` only when explicitly requested: it accesses a real account and can modify data.
 
 `task build` uses `Dockerfile.build` and Nuitka to create `dist/garmin-mcp`;
+Nuitka builds on all CPU cores (`--jobs=0`, no limit).
 `task test:binary` checks its MCP protocol and an offline tool without credentials.
 The executable is a Linux onefile bundle, not a fully statically linked binary.
 Nuitka's cache is retained by the Docker BuildKit builder between builds, subject
-to BuildKit cache cleanup.
+to BuildKit cache cleanup. The runtime `Dockerfile` copies the prebuilt
+`dist/garmin-mcp` into `debian:13-slim` (no Python install in the image); run
+`task build` before `docker compose build` / `docker compose up --build` with
+`docker-compose.yaml`.
 `task release VERSION=v1.2.3` publishes the existing Linux binary via GitHub
 CLI; verify that it matches the intended commit before publishing.
 

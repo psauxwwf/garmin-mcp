@@ -1,46 +1,51 @@
-# Use Python 3.13 slim image for smaller size
-FROM python:3.13-slim
+# syntax=docker/dockerfile:1
+#
+# Runtime image for the prebuilt Nuitka onefile executable.
+# Build the binary first (compiles on all CPU cores):
+#   task build          # -> dist/garmin-mcp
+# Then build this image:
+#   docker compose build   # or: docker build -t garmin-mcp .
+#
+# The binary is compiled on Ubuntu 20.04; Debian 13 has a newer glibc and can
+# run it. Nuitka bundles Python and the Python dependencies, but the onefile
+# executable is not fully static, so a compatible Linux runtime is still needed.
 
-# Set working directory
-WORKDIR /app
+FROM debian:13-slim
 
-# Install uv for faster dependency management
-# https://github.com/astral-sh/uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LANGUAGE=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=UTC \
+    HOME=/home/garmin \
+    GARMIN_MCP_DATA_DIR=/data
 
-# Set environment variables
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    UV_SYSTEM_PYTHON=1
+# curl is used by the Compose healthcheck; ca-certificates for HTTPS; tzdata for
+# GARMIN_TZ; libsqlite3-0 for Python's sqlite3 extension if loaded at runtime.
+RUN apt-get update --quiet --quiet && \
+    apt-get install --quiet --quiet --yes \
+    --no-install-recommends --no-install-suggests \
+    ca-certificates curl libsqlite3-0 tzdata && \
+    apt-get --quiet --quiet clean && \
+    rm --recursive --force /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-# Copy dependency files and README first for better layer caching
-COPY pyproject.toml README.md ./
+# The prebuilt Nuitka binary (task build -> dist/garmin-mcp).
+COPY dist/garmin-mcp /usr/local/bin/garmin-mcp
+RUN chmod 0755 /usr/local/bin/garmin-mcp
 
-# Copy the application source code (needed for editable install)
-COPY src/ ./src/
+# Run as an unprivileged user. GARMINTOKENS (legacy single-user mode) defaults
+# to ~/.garminconnect; multi-user mode uses GARMIN_MCP_DATA_DIR (/data).
+# Mount volumes at these paths to persist credentials across container runs.
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/garmin \
+        --shell /usr/sbin/nologin garmin && \
+    install --directory --owner=garmin --group=garmin --mode=0700 \
+        /home/garmin/.garminconnect /data
 
-# Install dependencies using uv
-RUN uv pip install -e .
+USER garmin
 
-# Copy test files (optional, for testing in container)
-COPY tests/ ./tests/
-COPY pytest.ini ./
+# The binary defaults to stdio; set GARMIN_MCP_TRANSPORT=streamable-http to
+# serve MCP over HTTP (docker-compose.yaml does this by default).
+EXPOSE 8000
 
-# Create directory for legacy single-user Garmin tokens (GARMINTOKENS)
-RUN mkdir -p /root/.garminconnect && \
-    chmod 700 /root/.garminconnect
-# Multi-user HTTP mode stores users.json and per-user tokens in
-# GARMIN_MCP_DATA_DIR (default /root/.garmin-mcp, created on first use).
-# Mount a volume there to persist users across container recreation.
-
-# Expose the HTTP port. The image defaults to stdio (Claude Desktop, Inspector);
-# set GARMIN_MCP_TRANSPORT=streamable-http to serve over this port (e.g. in k8s
-# or multi-user HTTP deployments).
-# EXPOSE 8000
-
-# Set the entrypoint to run the MCP server
-ENTRYPOINT ["garmin-mcp"]
-
-# Health check (optional - adjust based on your needs)
-# HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-#   CMD python -c "import sys; sys.exit(0)"
+ENTRYPOINT ["/usr/local/bin/garmin-mcp"]
+CMD ["serve"]

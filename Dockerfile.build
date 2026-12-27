@@ -1,3 +1,5 @@
+# Nuitka compiles on all available CPU cores (--jobs=0 in task build:binary);
+# no CPU limit is applied to the build stage.
 FROM ubuntu:20.04 AS build
 
 ENV DEBIAN_FRONTEND=noninteractive \

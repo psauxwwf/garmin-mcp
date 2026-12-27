@@ -35,6 +35,7 @@ tasks:
       - >-
         uv run --locked --no-default-groups --group build python -m nuitka
         --mode=onefile
+        --jobs=0
         --assume-yes-for-downloads
         --include-package=garmin_mcp
         --include-package=anyio._backends

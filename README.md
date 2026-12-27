@@ -640,7 +640,8 @@ task test:binary
 ```
 
 The executable is `dist/garmin-mcp`, built for the Docker builder's
-architecture on Ubuntu 20.04. Nuitka's onefile bundle includes Python and
+architecture on Ubuntu 20.04. Nuitka compiles on all available CPU cores
+(`--jobs=0`, no CPU limit). Its onefile bundle includes Python and
 dependencies; it is not fully statically linked and still requires a compatible
 Linux system (including glibc). It extracts itself to a temporary directory at
 startup.
@@ -648,6 +649,15 @@ startup.
 Docker BuildKit retains Nuitka and C compiler caches between builds on the same
 builder. BuildKit may remove them during cache cleanup; a new builder starts
 with an empty cache.
+
+The runtime image in `Dockerfile` copies this prebuilt executable instead of
+installing Python. Build the binary first, then build the image with Docker
+Compose (see [With Docker](#with-docker)):
+
+```bash
+task build
+docker compose build
+```
 
 ```bash
 ./dist/garmin-mcp --help
@@ -867,7 +877,7 @@ For Claude Desktop, add `GARMIN_IS_CN` to the `env` section:
 }
 ```
 
-For Docker, add `GARMIN_IS_CN=true` to your `.env` file or uncomment it in `docker-compose.yml`.
+For Docker, add `GARMIN_IS_CN=true` to your `.env` file or `docker-compose.yaml`.
 
 ### Testing the server locally with MCP Inspector
 
@@ -1034,40 +1044,65 @@ Restart opencode after saving the file. The first `uvx` invocation downloads and
 ### With Docker
 
 Docker provides an isolated and consistent environment for running the MCP server.
+The image runs the prebuilt Nuitka executable (`dist/garmin-mcp`) on
+`debian:13-slim` as an unprivileged `garmin` user (uid/gid 1000). Build the
+binary once before building the image.
 
 #### Quick Start with Docker Compose (Recommended)
 
-1. Create a `.env` file with your credentials:
+1. Build the Nuitka executable used by the image:
+
+```bash
+task build
+```
+
+2. Create a `.env` file with your credentials (legacy single-user mode):
 
 ```bash
 echo "GARMIN_EMAIL=your_email@example.com" > .env
 echo "GARMIN_PASSWORD=your_password" >> .env
 ```
 
-2. Start the container:
+3. Build and start the container (HTTP transport on port 8000):
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-3. View logs to monitor the server:
+4. View logs to monitor the server:
 
 ```bash
 docker compose logs -f garmin-mcp
 ```
 
+For multi-user mode, mount the `garmin-mcp-data` volume (already in
+`docker-compose.yaml` at `/data`) and manage users:
+
+```bash
+docker compose run --rm garmin-mcp user add alice
+docker compose run --rm garmin-mcp auth alice
+```
+
+Clients connect to `http://host:8000/mcp` with `Authorization: Bearer <key>`.
+
 #### Using Docker Directly
 
 ```bash
-# Build the image
+# Build the executable and the image
+task build
 docker build -t garmin-mcp .
 
-# Run the container
+# Run the container (legacy single-user stdio)
 docker run -it \
   -e GARMIN_EMAIL="your_email@example.com" \
   -e GARMIN_PASSWORD="your_password" \
-  -v garmin-tokens:/root/.garminconnect \
+  -v garmin-tokens:/home/garmin/.garminconnect \
   garmin-mcp
+
+# Authenticate interactively (including MFA) with the persistent volume
+docker run -it --rm \
+  -v garmin-tokens:/home/garmin/.garminconnect \
+  garmin-mcp auth
 ```
 
 #### Using File-Based Secrets (More Secure)
@@ -1083,7 +1118,7 @@ echo "your_password" > secrets/garmin_password.txt
 chmod 600 secrets/*.txt
 ```
 
-2. Edit [docker-compose.yml](docker-compose.yml) and uncomment the secrets section:
+2. Edit [docker-compose.yaml](docker-compose.yaml) and uncomment the secrets section:
 
 ```yaml
 services:
@@ -1115,7 +1150,7 @@ If you have multi-factor authentication (MFA) enabled on your Garmin account:
 1. Run the authentication CLI with the service's token volume:
 
 ```bash
-docker compose run --rm --entrypoint garmin-mcp-auth garmin-mcp
+docker compose run --rm garmin-mcp auth
 ```
 
 2. When prompted, enter your MFA code:
@@ -1149,8 +1184,14 @@ docker volume rm garmin_mcp_garmin-tokens
 ```
 
 For a shared multi-user HTTP deployment, mount a volume for `GARMIN_MCP_DATA_DIR`
-and create/authenticate users with `docker compose run`; see the commented
-examples in [docker-compose.yml](docker-compose.yml) and the
+and create/authenticate users with `docker compose run`:
+
+```bash
+docker compose run --rm garmin-mcp user add alice
+docker compose run --rm garmin-mcp auth alice
+```
+
+See [docker-compose.yaml](docker-compose.yaml) and the
 [Multi-user HTTP server](#multi-user-http-server) section.
 
 #### Using with Claude Desktop via Docker
