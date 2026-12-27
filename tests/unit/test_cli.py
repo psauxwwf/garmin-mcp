@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 import garmin_mcp
-from garmin_mcp import auth_cli, cli
+from garmin_mcp import auth_cli, cli, user_cli
 
 
 @pytest.mark.parametrize("args", [[], ["serve"]])
@@ -25,7 +25,17 @@ def test_auth_dispatch(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("args", [["--help"], ["serve", "--help"], ["auth", "--help"]])
+def test_user_dispatch(monkeypatch):
+    user = Mock()
+    monkeypatch.setattr(user_cli, "main", user)
+    cli.main(["user", "add", "alice", "--is-cn"])
+    user.assert_called_once_with(["add", "alice", "--is-cn"], prog="garmin-mcp user")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--help"], ["serve", "--help"], ["auth", "--help"], ["user", "--help"]],
+)
 def test_help_exits_without_starting_server_or_auth(monkeypatch, capsys, args):
     monkeypatch.setattr(
         garmin_mcp, "main", Mock(side_effect=AssertionError("server started"))
@@ -36,7 +46,10 @@ def test_help_exits_without_starting_server_or_auth(monkeypatch, capsys, args):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(args)
     assert exit_info.value.code == 0
-    assert "usage:" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "usage:" in out
+    if args == ["--help"]:
+        assert "user" in out
 
 
 def test_unknown_command_does_not_start_server(monkeypatch):

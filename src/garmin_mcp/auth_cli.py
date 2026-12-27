@@ -18,6 +18,7 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 
+from garmin_mcp import users
 from garmin_mcp.token_utils import (
     TOKEN_FILE_NAME,
     inspect_token_store,
@@ -424,7 +425,25 @@ Examples:
 
   # Use custom token location
   {prog or "garmin-mcp-auth"} --token-path ~/.garmin_tokens
+
+  # Authenticate a multi-user account (after 'garmin-mcp user add alice')
+  {prog or "garmin-mcp-auth"} alice
+
+  # Verify, diagnose, or force re-auth for a multi-user account
+  {prog or "garmin-mcp-auth"} alice --verify
+  {prog or "garmin-mcp-auth"} alice --diagnose
+  {prog or "garmin-mcp-auth"} alice --force-reauth
         """,
+    )
+
+    parser.add_argument(
+        "user",
+        nargs="?",
+        default=None,
+        help=(
+            "Registered multi-user name; uses that user's token directory and "
+            "stored region (cannot be combined with --token-path)"
+        ),
     )
 
     parser.add_argument(
@@ -464,25 +483,65 @@ Examples:
 
     args = parser.parse_args(argv)
 
-    # Get token paths
-    token_path = args.token_path or get_token_path()
-    token_base64_path = get_token_base64_path()
+    if args.user is not None and args.token_path is not None:
+        parser.error("--token-path cannot be combined with a username")
 
-    # Resolve is_cn: CLI flag takes priority, then env var, then default False
+    user_name = args.user
+    user_record = None
+    if user_name is not None:
+        try:
+            user_record = users.get_user(user_name)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if user_record is None:
+            print(
+                f"Error: Unknown user '{user_name}'. "
+                f"Create it with: garmin-mcp user add {user_name}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # Get token paths
+    if user_name is not None:
+        token_path = users.user_token_path(user_name)
+        token_base64_path = os.path.join(token_path, "garmin_tokens_base64")
+        if not os.path.isdir(token_path):
+            try:
+                os.makedirs(token_path, mode=0o700, exist_ok=True)
+                os.chmod(token_path, 0o700)
+            except OSError as exc:
+                print(
+                    f"Error: Cannot create token directory '{token_path}': {exc}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+    else:
+        token_path = args.token_path or get_token_path()
+        token_base64_path = get_token_base64_path()
+
+    # Resolve is_cn: CLI flag takes priority; for a named user fall back to the
+    # stored region (never GARMIN_IS_CN), otherwise env var, then default False.
     if args.is_cn:
         is_cn = True
+    elif user_record is not None:
+        is_cn = bool(user_record["is_cn"])
     else:
         is_cn = os.getenv("GARMIN_IS_CN", "false").lower() in ("true", "1", "yes")
 
     print("\n" + "=" * 60)
     print("Garmin MCP Pre-Authentication Tool")
+    if user_name is not None:
+        print(f"User: {user_name}")
     if is_cn:
         print("Region: China (garmin.cn)")
     print("=" * 60)
 
     # Diagnose mode: explain what the server will find at the token path
     if args.diagnose:
-        success = diagnose_tokens(args.token_path, is_cn)
+        success = diagnose_tokens(
+            token_path if user_name is not None else args.token_path, is_cn
+        )
         sys.exit(0 if success else 1)
 
     # Verify mode

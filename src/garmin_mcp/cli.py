@@ -14,6 +14,13 @@ def main(argv: list[str] | None = None) -> None:
         auth_main(args[1:], prog="garmin-mcp auth")
         return
 
+    # Multi-user management has its own subcommands and help.
+    if args and args[0] == "user":
+        from garmin_mcp.user_cli import main as user_main
+
+        user_main(args[1:], prog="garmin-mcp user")
+        return
+
     parser = argparse.ArgumentParser(
         prog="garmin-mcp",
         description="Garmin Connect MCP server and authentication.",
@@ -21,6 +28,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser("serve", help="Run the MCP server (default)")
     commands.add_parser("auth", add_help=False, help="Authenticate or inspect tokens")
+    commands.add_parser("user", add_help=False, help="Manage users and API keys")
     parser.parse_args(args)
 
     from garmin_mcp import main as server_main
