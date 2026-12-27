@@ -877,7 +877,7 @@ For Claude Desktop, add `GARMIN_IS_CN` to the `env` section:
 }
 ```
 
-For Docker, add `GARMIN_IS_CN=true` to your `.env` file or `docker-compose.yaml`.
+For Docker, pass `--is-cn` to `garmin-mcp user add <name>` (the region is stored per user).
 
 ### Testing the server locally with MCP Inspector
 
@@ -1046,7 +1046,9 @@ Restart opencode after saving the file. The first `uvx` invocation downloads and
 Docker provides an isolated and consistent environment for running the MCP server.
 The image runs the prebuilt Nuitka executable (`dist/garmin-mcp`) on
 `debian:13-slim` as an unprivileged `garmin` user (uid/gid 1000). Build the
-binary once before building the image.
+binary once before building the image. The container always uses the multi-user
+HTTP layout: credentials are stored per user in `GARMIN_MCP_DATA_DIR` (`/data`)
+and every request authenticates with a per-user API key.
 
 #### Quick Start with Docker Compose (Recommended)
 
@@ -1056,11 +1058,12 @@ binary once before building the image.
 task build
 ```
 
-2. Create a `.env` file with your credentials (legacy single-user mode):
+2. Create a user and authenticate it with Garmin Connect (including MFA if
+   enabled). Save the API key printed by the first command:
 
 ```bash
-echo "GARMIN_EMAIL=your_email@example.com" > .env
-echo "GARMIN_PASSWORD=your_password" >> .env
+docker compose run --rm garmin-mcp user add alice
+docker compose run --rm garmin-mcp auth alice
 ```
 
 3. Build and start the container (HTTP transport on port 8000):
@@ -1075,17 +1078,8 @@ docker compose up -d --build
 docker compose logs -f garmin-mcp
 ```
 
-Compose bind-mounts all persistent data from `./store`:
-`./store/garmin-tokens` → `/home/garmin/.garminconnect` (legacy tokens) and
-`./store/garmin-mcp-data` → `/data` (multi-user data dir). For multi-user mode,
-manage users with:
-
-```bash
-docker compose run --rm garmin-mcp user add alice
-docker compose run --rm garmin-mcp auth alice
-```
-
-Clients connect to `http://host:8000/mcp` with `Authorization: Bearer <key>`.
+Compose bind-mounts `./store/garmin-mcp-data` to `/data` on the host. Clients
+connect to `http://host:8000/mcp` with `Authorization: Bearer <key>`.
 
 #### Using Docker Directly
 
@@ -1094,65 +1088,34 @@ Clients connect to `http://host:8000/mcp` with `Authorization: Bearer <key>`.
 task build
 docker build -t garmin-mcp .
 
-# Run the container (legacy single-user stdio)
-docker run -it \
-  -e GARMIN_EMAIL="your_email@example.com" \
-  -e GARMIN_PASSWORD="your_password" \
-  -v "$PWD/store/garmin-tokens:/home/garmin/.garminconnect" \
+# Create and authenticate a user with the persistent host dir
+mkdir -p store/garmin-mcp-data
+docker run --rm -it \
+  -v "$PWD/store/garmin-mcp-data:/data" \
+  garmin-mcp user add alice
+docker run --rm -it \
+  -v "$PWD/store/garmin-mcp-data:/data" \
+  garmin-mcp auth alice
+
+# Run the HTTP server
+docker run -d --name garmin-mcp \
+  -e GARMIN_MCP_TRANSPORT=streamable-http \
+  -e GARMIN_MCP_HOST=0.0.0.0 \
+  -e GARMIN_MCP_DATA_DIR=/data \
+  -e GARMIN_MCP_STATELESS_HTTP=true \
+  -p 8000:8000 \
+  -v "$PWD/store/garmin-mcp-data:/data" \
   garmin-mcp
-
-# Authenticate interactively (including MFA) with the persistent host dir
-docker run -it --rm \
-  -v "$PWD/store/garmin-tokens:/home/garmin/.garminconnect" \
-  garmin-mcp auth
-```
-
-#### Using File-Based Secrets (More Secure)
-
-For enhanced security, especially in production environments, use file-based secrets instead of environment variables:
-
-1. Create a secrets directory and add your credentials:
-
-```bash
-mkdir -p secrets
-echo "your_email@example.com" > secrets/garmin_email.txt
-echo "your_password" > secrets/garmin_password.txt
-chmod 600 secrets/*.txt
-```
-
-2. Edit [docker-compose.yaml](docker-compose.yaml) and uncomment the secrets section:
-
-```yaml
-services:
-  garmin-mcp:
-    environment:
-      - GARMIN_EMAIL_FILE=/run/secrets/garmin_email
-      - GARMIN_PASSWORD_FILE=/run/secrets/garmin_password
-    secrets:
-      - garmin_email
-      - garmin_password
-
-secrets:
-  garmin_email:
-    file: ./secrets/garmin_email.txt
-  garmin_password:
-    file: ./secrets/garmin_password.txt
-```
-
-3. Start the container:
-
-```bash
-docker compose up -d
 ```
 
 #### Handling MFA with Docker
 
 If you have multi-factor authentication (MFA) enabled on your Garmin account:
 
-1. Run the authentication CLI with the service's token directory:
+1. Run the authentication CLI for the user:
 
 ```bash
-docker compose run --rm garmin-mcp auth
+docker compose run --rm garmin-mcp auth alice
 ```
 
 2. When prompted, enter your MFA code:
@@ -1162,9 +1125,11 @@ Garmin Connect MFA required. Please check your email/phone for the code.
 Enter MFA code: 123456
 ```
 
-3. The OAuth tokens will be saved to `./store/garmin-tokens` on the host, so you won't need to re-authenticate on subsequent runs.
+3. The OAuth tokens will be saved under
+   `./store/garmin-mcp-data/users/alice/` on the host, so you won't need to
+   re-authenticate on subsequent runs.
 
-4. After MFA setup, you can run the container normally:
+4. Start (or restart) the container normally:
 
 ```bash
 docker compose up -d
@@ -1172,28 +1137,19 @@ docker compose up -d
 
 #### Docker Data Directory Management
 
-All persistent data is bind-mounted from `./store` on the host, so it is easy to
-back up and inspect. The directories are owned by the container's uid/gid 1000
-by default; set `GARMIN_UID`/`GARMIN_GID` if your host user differs.
+All persistent data is bind-mounted from `./store/garmin-mcp-data` on the host,
+so it is easy to back up and inspect. The directory is owned by the container's
+uid/gid 1000 by default; set `GARMIN_UID`/`GARMIN_GID` if your host user
+differs.
 
 ```bash
-# Legacy single-user OAuth tokens (~/.garminconnect in the container)
-ls -la store/garmin-tokens
-
-# Multi-user data: users.json and users/<name>/garmin_tokens.json
+# users.json (API-key hashes) and users/<name>/garmin_tokens.json
 ls -la store/garmin-mcp-data
 
-# Remove legacy tokens (will require re-authentication)
-rm -rf store/garmin-tokens/*
-```
-
-For a shared multi-user HTTP deployment, use the mounted
-`./store/garmin-mcp-data` directory (`GARMIN_MCP_DATA_DIR=/data`) and
-create/authenticate users with `docker compose run`:
-
-```bash
-docker compose run --rm garmin-mcp user add alice
-docker compose run --rm garmin-mcp auth alice
+# Manage users (hot-reloaded by a running server)
+docker compose run --rm garmin-mcp user list
+docker compose run --rm garmin-mcp user rotate-key alice
+docker compose run --rm garmin-mcp user remove alice
 ```
 
 See [docker-compose.yaml](docker-compose.yaml) and the

@@ -1,10 +1,13 @@
 # Build the image from the prebuilt Nuitka executable.
-# Run `task build` first so dist/garmin-mcp exists, then:
-#   docker compose build
-#   docker compose up -d
+# Run `task build` first so dist/garmin-mcp exists, then create and authenticate
+# users (multi-user HTTP only; no legacy env-account fallback):
+#   docker compose run --rm garmin-mcp user add alice
+#   docker compose run --rm garmin-mcp auth alice
+# then:
+#   docker compose up -d --build
 #
-# The service defaults to HTTP transport on port 8000. Put an HTTPS reverse
-# proxy (nginx/Traefik/Caddy) in front of it before exposing API keys remotely.
+# The service serves HTTP transport on port 8000. Put an HTTPS reverse proxy
+# (nginx/Traefik/Caddy) in front of it before exposing API keys remotely.
 services:
   garmin-mcp:
     image: ghcr.io/psauxwwf/garmin-mcp:latest
@@ -29,25 +32,10 @@ services:
       GARMIN_MCP_STATELESS_HTTP: "${GARMIN_MCP_STATELESS_HTTP:-true}"
       GARMIN_TZ: "${GARMIN_TZ:-UTC}"
 
-      # Legacy single-user mode (used when no multi-user users are configured).
-      # Leave empty to use saved tokens or multi-user API keys.
-      GARMIN_EMAIL: "${GARMIN_EMAIL:-}"
-      GARMIN_PASSWORD: "${GARMIN_PASSWORD:-}"
-      # Or use file-based secrets (uncomment the secrets lines below and the
-      # top-level secrets section at the bottom of this file):
-      # GARMIN_EMAIL_FILE: /run/secrets/garmin_email
-      # GARMIN_PASSWORD_FILE: /run/secrets/garmin_password
-      GARMIN_IS_CN: "${GARMIN_IS_CN:-false}"
-      # Shared secret for legacy HTTP mode when no users exist. With users
-      # configured, each user authenticates with their own Bearer API key.
-      GARMIN_MCP_HTTP_TOKEN: "${GARMIN_MCP_HTTP_TOKEN:-}"
-
     volumes:
-      # Legacy single-user Garmin OAuth tokens (~/.garminconnect).
-      # Host directories are owned by the host user; match uid/gid with
-      # GARMIN_UID/GARMIN_GID if they differ from 1000 (see `user:` below).
-      - ./store/garmin-tokens:/home/garmin/.garminconnect
       # Multi-user data dir (users.json + per-user tokens and FIT configs).
+      # Host directory is owned by the host user; match uid/gid with
+      # GARMIN_UID/GARMIN_GID if they differ from 1000 (see `user:` below).
       - ./store/garmin-mcp-data:/data
 
     # Publish the HTTP MCP endpoint. Default listens on 0.0.0.0; set
@@ -73,17 +61,13 @@ services:
       retries: 3
       start_period: 30s
 
-    # Optional file-based secrets (requires the top-level secrets section):
-    # secrets:
-    #   - garmin_email
-    #   - garmin_password
-
-# Multi-user setup with the same data dir (run after `task build`):
+# User management (run after `task build`; uses the same ./store data dir):
 #   docker compose run --rm garmin-mcp user add alice
 #   docker compose run --rm garmin-mcp auth alice
-# Legacy single-user interactive login / MFA:
-#   docker compose run --rm garmin-mcp auth
-#
+#   docker compose run --rm garmin-mcp user list
+#   docker compose run --rm garmin-mcp user rotate-key alice
+#   docker compose run --rm garmin-mcp user remove alice
+
 networks:
   zver:
     name: zver
@@ -91,10 +75,3 @@ networks:
     driver_opts:
       com.docker.network.bridge.enable_icc: "true"
       com.docker.network.bridge.name: br-zver
-
-# Optional file-based secrets (uncomment the service secrets/env lines too):
-# secrets:
-#   garmin_email:
-#     file: ./secrets/garmin_email.txt
-#   garmin_password:
-#     file: ./secrets/garmin_password.txt

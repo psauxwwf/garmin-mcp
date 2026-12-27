@@ -33,13 +33,12 @@ RUN apt-get update --quiet --quiet && \
 COPY dist/garmin-mcp /usr/local/bin/garmin-mcp
 RUN chmod 0755 /usr/local/bin/garmin-mcp
 
-# Run as an unprivileged user. GARMINTOKENS (legacy single-user mode) defaults
-# to ~/.garminconnect; multi-user mode uses GARMIN_MCP_DATA_DIR (/data).
-# Mount volumes at these paths to persist credentials across container runs.
+# Run as an unprivileged user. All persisted data lives in
+# GARMIN_MCP_DATA_DIR (/data): users.json and per-user token directories.
+# Mount a host directory at /data to persist credentials across container runs.
 RUN useradd --uid 1000 --user-group --create-home --home-dir /home/garmin \
         --shell /usr/sbin/nologin garmin && \
-    install --directory --owner=garmin --group=garmin --mode=0700 \
-        /home/garmin/.garminconnect /data
+    install --directory --owner=garmin --group=garmin --mode=0700 /data
 
 USER garmin
 
