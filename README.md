@@ -133,12 +133,15 @@ activity's recorded active sets.
 Some endpoints are not implemented due to performance or complexity considerations:
 
 **High Data Volume:**
+
 - `get_activity_details()` - Returns large GPS tracks and chart data (50KB-500KB). Use `get_activity()` for summaries instead.
 
 **Specialized Workout Formats:**
+
 - `upload_running_workout()`, `upload_cycling_workout()`, `upload_swimming_workout()` - Sport-specific workout uploads. Use `upload_workout()` for general workouts.
 
 **Maintenance & Destructive Operations:**
+
 - `delete_blood_pressure()` - Destructive operations require careful consideration.
 - `delete_activity()` is implemented with a confirmation gate: call once to
   preview, then again with `confirm=true` to delete. Deletions are logged to
@@ -385,7 +388,6 @@ on 2026-09-01):
 }
 ```
 
-
 Common end-condition IDs:
 
 | ID | Key |
@@ -476,61 +478,55 @@ The easiest way to use this MCP server with Claude Desktop, [Codex](https://open
 
 #### Prerequisites
 
-- Python 3.13+
+- Linux system compatible with the prebuilt binary (glibc; the release asset is Linux-only — use Docker on other platforms)
 - Garmin Connect account
 - MFA may be required if enabled on your account
 
-#### Step 1: Pre-authenticate (One-time)
+#### Step 1: Install and pre-authenticate (One-time)
 
-Before adding the server to your MCP client, authenticate once in your terminal:
+Download the prebuilt binary from [release v1.1.0](https://github.com/psauxwwf/garmin-mcp/releases/tag/v1.1.0) and authenticate once in your terminal:
 
 ```bash
+mkdir -p ~/.local/bin
+curl -fsSL -o /tmp/garmin-mcp-linux.tar.gz \
+  https://github.com/psauxwwf/garmin-mcp/releases/download/v1.1.0/garmin-mcp-linux.tar.gz
+tar -xzf /tmp/garmin-mcp-linux.tar.gz -C ~/.local/bin
+chmod +x ~/.local/bin/garmin-mcp
+export PATH="$HOME/.local/bin:$PATH"
 
-# Install and run authentication tool
-uvx --python 3.13 --from git+https://github.com/psauxwwf/garmin-mcp garmin-mcp-auth
+# Authenticate (prompts for email, password and MFA code if enabled)
+garmin-mcp auth
 
-# You'll be prompted for:
-# - Email (or set GARMIN_EMAIL env var)
-# - Password (or set GARMIN_PASSWORD env var)
-# - MFA code (if enabled on your account)
+# You can also provide credentials via environment variables:
+# GARMIN_EMAIL=your@email.com GARMIN_PASSWORD=secret garmin-mcp auth
 
 # OAuth tokens will be saved to ~/.garminconnect
 ```
 
-`garmin-mcp auth` runs the same interactive login and accepts the same options;
-`garmin-mcp-auth` remains as a legacy entry point.
-
 You can verify your credentials at any time with
+
 ```bash
-uv run garmin-mcp-auth --verify
+garmin-mcp auth --verify
 ```
 
 **Note:** You can also set credentials via environment variables:
+
 ```bash
-GARMIN_EMAIL=your@email.com GARMIN_PASSWORD=secret garmin-mcp-auth
+GARMIN_EMAIL=your@email.com GARMIN_PASSWORD=secret garmin-mcp auth
 ```
 
-If you don't have MFA enabled you can also skip `garmin-mcp-auth` and pass `GARMIN_EMAIL` and `GARMIN_PASSWORD` as env variables directly to your MCP client, if supported. For better security, prefer the pre-authentication flow above and keep credentials out of MCP client configuration.
+If you don't have MFA enabled you can also skip `garmin-mcp auth` and pass `GARMIN_EMAIL` and `GARMIN_PASSWORD` as env variables directly to your MCP client, if supported. For better security, prefer the pre-authentication flow above and keep credentials out of MCP client configuration.
 
 #### Step 2: Configure Claude Desktop
 
-Add to your Claude Desktop MCP settings **WITHOUT** credentials:
-
-**macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+Add to your Claude Desktop MCP settings **WITHOUT** credentials (use the full path to the binary if `garmin-mcp` is not on the client's `PATH`):
 
 ```json
 {
   "mcpServers": {
     "garmin": {
-      "command": "uvx",
-      "args": [
-        "--python",
-        "3.13",
-        "--from",
-        "git+https://github.com/psauxwwf/garmin-mcp",
-        "garmin-mcp"
-      ]
+      "command": "garmin-mcp",
+      "args": ["serve"]
     }
   }
 }
@@ -561,11 +557,11 @@ untouched.
 #### Step 1: Authenticate each account into its own directory
 
 ```bash
-garmin-mcp-auth --token-path ~/.garminconnect-alice
-garmin-mcp-auth --token-path ~/.garminconnect-bob
+garmin-mcp auth --token-path ~/.garminconnect-alice
+garmin-mcp auth --token-path ~/.garminconnect-bob
 ```
 
-`--token-path` also accepts `$GARMINTOKENS`, so `GARMINTOKENS=~/.garminconnect-alice garmin-mcp-auth`
+`--token-path` also accepts `$GARMINTOKENS`, so `GARMINTOKENS=~/.garminconnect-alice garmin-mcp auth`
 is equivalent.
 
 #### Step 2: Declare one server per account
@@ -574,15 +570,15 @@ is equivalent.
 {
   "mcpServers": {
     "garmin-alice": {
-      "command": "uvx",
-      "args": ["--python", "3.13", "--from", "git+https://github.com/psauxwwf/garmin-mcp", "garmin-mcp"],
+      "command": "garmin-mcp",
+      "args": ["serve"],
       "env": {
         "GARMINTOKENS": "${HOME}/.garminconnect-alice"
       }
     },
     "garmin-bob": {
-      "command": "uvx",
-      "args": ["--python", "3.13", "--from", "git+https://github.com/psauxwwf/garmin-mcp", "garmin-mcp"],
+      "command": "garmin-mcp",
+      "args": ["serve"],
       "env": {
         "GARMINTOKENS": "${HOME}/.garminconnect-bob"
       }
@@ -594,7 +590,7 @@ is equivalent.
 Each server logs the directory it authenticates from on startup, so you can
 confirm the wiring:
 
-```
+```text
 Trying to login to Garmin Connect using token data from directory '/home/you/.garminconnect-alice'...
 ```
 
@@ -605,8 +601,10 @@ Trying to login to Garmin Connect using token data from directory '/home/you/.ga
   HTTP `/readyz` remains unavailable (503). The server does not switch to the
   default token store, so a misconfigured second server cannot silently reuse
   the first account's session.
+
 - **`${HOME}` is expanded** even when an MCP client passes it through
   unresolved, and `~` works on Windows via `USERPROFILE`.
+
 - **Restrict write tools on secondary accounts.** Tools such as
   `upload_workout` and `schedule_workout` write to whichever account the server
   is bound to. Pair `GARMINTOKENS` with `GARMIN_ENABLED_TOOLS` (see
@@ -618,6 +616,7 @@ Trying to login to Garmin Connect using token data from directory '/home/you/.ga
     "GARMIN_ENABLED_TOOLS": "get_activities,get_activities_by_date,get_activity,get_activity_splits"
   }
   ```
+
 - **Token directories hold long-lived credentials.** They are created with
   owner-only permissions; keep them out of shared or synced folders.
 
@@ -667,8 +666,7 @@ docker compose build
 ./dist/garmin-mcp serve           # start the MCP server
 ```
 
-Running without a subcommand also starts the server. The installed
-`garmin-mcp-auth` command remains available and uses the same saved tokens.
+Running without a subcommand also starts the server.
 
 To publish the already-built Linux binary, authenticate GitHub CLI and run:
 
@@ -721,7 +719,7 @@ When an HTTP transport is selected:
 
 - MCP clients connect to the **`/mcp`** path (e.g. `http://localhost:8000/mcp`, or `https://garmin.example.com/mcp` when TLS is configured).
 - **`GET /healthz`** returns `ok` as soon as the server is up — use it as a **liveness** probe.
-- **`GET /readyz`** reports readiness. In single-user mode it reports whether Garmin login has finished: `200 {"status": "ready"}` once login succeeded, `503` with `{"status": "pending"}` while login is still running, or `{"status": "failed"}` if it failed (re-run `garmin-mcp-auth` and restart). In multi-user mode it returns `200 {"status": "ready", "mode": "multi-user", "users": N}` once the users config is loaded; per-user token errors appear on that user's tool calls.
+- **`GET /readyz`** reports readiness. In single-user mode it reports whether Garmin login has finished: `200 {"status": "ready"}` once login succeeded, `503` with `{"status": "pending"}` while login is still running, or `{"status": "failed"}` if it failed (re-run `garmin-mcp auth` and restart). In multi-user mode it returns `200 {"status": "ready", "mode": "multi-user", "users": N}` once the users config is loaded; per-user token errors appear on that user's tool calls.
 
 #### Protecting the HTTP endpoint
 
@@ -796,8 +794,8 @@ garmin-mcp user remove alice        # removes the user and deletes their tokens
 The running server reloads `users.json` when it changes, so user additions,
 key rotations and removals take effect without a restart. Garmin OAuth tokens
 last about six months and refresh automatically while in use; if they expire,
-run `garmin-mcp auth alice` again. `garmin-mcp auth` without a username and
-`garmin-mcp-auth` keep the legacy single-user behavior.
+run `garmin-mcp auth alice` again. `garmin-mcp auth` without a username keeps
+the legacy single-user behavior.
 
 #### Client configuration
 
@@ -851,10 +849,10 @@ If you use Garmin Connect China (garmin.cn) instead of the international version
 
 ```bash
 # Pre-authenticate with Garmin Connect China
-GARMIN_IS_CN=true garmin-mcp-auth
+GARMIN_IS_CN=true garmin-mcp auth
 
 # Or use the CLI flag
-garmin-mcp-auth --is-cn
+garmin-mcp auth --is-cn
 ```
 
 For Claude Desktop, add `GARMIN_IS_CN` to the `env` section:
@@ -863,14 +861,8 @@ For Claude Desktop, add `GARMIN_IS_CN` to the `env` section:
 {
   "mcpServers": {
     "garmin": {
-      "command": "uvx",
-      "args": [
-        "--python",
-        "3.13",
-        "--from",
-        "git+https://github.com/psauxwwf/garmin-mcp",
-        "garmin-mcp"
-      ],
+      "command": "garmin-mcp",
+      "args": ["serve"],
       "env": {
         "GARMIN_IS_CN": "true"
       }
@@ -883,10 +875,16 @@ For Docker, pass `--is-cn` to `garmin-mcp user add <name>` (the region is stored
 
 ### Testing the server locally with MCP Inspector
 
-The Inspector runs directly through npx without requiring installation. Run from the project root:
+The Inspector runs directly through npx without requiring installation. With the release binary installed:
 
 ```bash
-npx @modelcontextprotocol/inspector uv run garmin-mcp
+npx @modelcontextprotocol/inspector garmin-mcp serve
+```
+
+From the project root with a local build:
+
+```bash
+npx @modelcontextprotocol/inspector ./dist/garmin-mcp serve
 ```
 
 You'll be able to inspect and test the tools.
@@ -902,22 +900,16 @@ Edit your Claude Desktop configuration file:
 
 You have two options to run the MCP locally with Claude.
 
-#### Directly from github without cloning the repo:
+#### Directly from the GitHub release without cloning the repo
 
-1. Add this server configuration:
+1. Download the binary from [release v1.1.0](https://github.com/psauxwwf/garmin-mcp/releases/tag/v1.1.0) (see [Step 1](#step-1-install-and-pre-authenticate-one-time)) and add this server configuration:
 
 ```json
 {
   "mcpServers": {
     "garmin": {
-      "command": "uvx",
-      "args": [
-        "--python",
-        "3.13",
-        "--from",
-        "git+https://github.com/psauxwwf/garmin-mcp",
-        "garmin-mcp"
-      ],
+      "command": "garmin-mcp",
+      "args": ["serve"],
       "env": {
         "GARMIN_EMAIL": "YOUR_GARMIN_EMAIL",
         "GARMIN_PASSWORD": "YOUR_GARMIN_PASSWORD"
@@ -927,25 +919,20 @@ You have two options to run the MCP locally with Claude.
 }
 ```
 
-You might have to add the full path to `uvx` you can check the full path with `which uvx`
+You might have to add the full path to `garmin-mcp`; check it with `which garmin-mcp`
 
 2. Restart Claude Desktop
 
-#### Directly from your local copy of the repository:
+#### Directly from your local copy of the repository
 
-1. Add this server configuration:
+1. Build the binary with `task build` (or download the v1.1.0 release asset into `dist/`) and add this server configuration:
 
-```
+```json
 {
   "mcpServers": {
     "garmin-local": {
-      "command": "uv",
-      "args": [
-        "--directory",
-        "<full path to your local repository>/garmin-mcp",
-        "run",
-        "garmin-mcp"
-      ]
+      "command": "<full path to your local repository>/dist/garmin-mcp",
+      "args": ["serve"]
     }
   }
 }
@@ -955,39 +942,28 @@ You might have to add the full path to `uvx` you can check the full path with `w
 
 ### With Codex
 
-Codex uses TOML for MCP server configuration. Add one of the following entries to `~/.codex/config.toml` after authenticating with `garmin-mcp-auth`.
+Codex uses TOML for MCP server configuration. Add one of the following entries to `~/.codex/config.toml` after downloading the release binary and authenticating with `garmin-mcp auth`.
 
 You can also ask your MCP-capable client to set this up for you. For example:
 
 ```text
-Install the Garmin MCP server from https://github.com/psauxwwf/garmin-mcp, authenticate with garmin-mcp-auth, and add it to my MCP configuration without storing my Garmin email or password.
+Install the Garmin MCP server from the v1.1.0 release at https://github.com/psauxwwf/garmin-mcp/releases/tag/v1.1.0, authenticate with garmin-mcp auth, and add it to my MCP configuration without storing my Garmin email or password.
 ```
 
-#### Directly from GitHub without cloning the repo
+#### Directly from the GitHub release without cloning the repo
 
 ```toml
 [mcp_servers.garmin]
-command = "uvx"
-args = [
-  "--python",
-  "3.13",
-  "--from",
-  "git+https://github.com/psauxwwf/garmin-mcp",
-  "garmin-mcp"
-]
+command = "garmin-mcp"
+args = ["serve"]
 ```
 
 #### Directly from your local copy of the repository
 
 ```toml
 [mcp_servers.garmin-local]
-command = "uv"
-args = [
-  "--directory",
-  "/full/path/to/garmin-mcp",
-  "run",
-  "garmin-mcp"
-]
+command = "/full/path/to/garmin-mcp/dist/garmin-mcp"
+args = ["serve"]
 ```
 
 Restart your MCP client after saving the file.
@@ -998,18 +974,18 @@ Restart your MCP client after saving the file.
 
 #### From a clone of this repository (recommended for development)
 
-This repo ships an [`opencode.json`](./opencode.json) that runs the locally built binary `./dist/garmin-mcp serve`. Build the executable first (requires Docker and Buildx; see [Build a Linux executable](#build-a-linux-executable)):
+This repo ships an [`opencode.json`](./opencode.json) that runs the locally built binary `./dist/garmin-mcp serve`. Download the [v1.1.0 release](https://github.com/psauxwwf/garmin-mcp/releases/tag/v1.1.0) binary into `dist/` (or build it with `task build`):
 
 ```bash
 git clone https://github.com/psauxwwf/garmin-mcp.git
 cd garmin-mcp
-task build             # builds dist/garmin-mcp
-uv sync                # install dependencies for development
-garmin-mcp auth        # one-time Garmin login (or: task auth)
+mkdir -p dist
+curl -fsSL -o /tmp/garmin-mcp-linux.tar.gz \
+  https://github.com/psauxwwf/garmin-mcp/releases/download/v1.1.0/garmin-mcp-linux.tar.gz
+tar -xzf /tmp/garmin-mcp-linux.tar.gz -C dist
+./dist/garmin-mcp auth # one-time Garmin login
 opencode               # launches with the GARMIN MCP attached
 ```
-
-If you prefer to run from source instead of the compiled binary, replace `command` in `opencode.json` with `["uv", "run", "garmin-mcp"]`.
 
 Verify the server is connected:
 
@@ -1019,9 +995,9 @@ opencode mcp list
 #       ./dist/garmin-mcp serve
 ```
 
-#### From any other directory (GitHub install)
+#### From any other directory (release binary install)
 
-Add the server to your global opencode config at `~/.config/opencode/opencode.json` after running `garmin-mcp auth`:
+Install the v1.1.0 binary (see [Step 1](#step-1-install-and-pre-authenticate-one-time)) and authenticate with `garmin-mcp auth`, then add the server to your global opencode config at `~/.config/opencode/opencode.json`:
 
 ```json
 {
@@ -1030,14 +1006,7 @@ Add the server to your global opencode config at `~/.config/opencode/opencode.js
     "servers": {
       "garmin": {
         "type": "local",
-        "command": [
-          "uvx",
-          "--python",
-          "3.13",
-          "--from",
-          "git+https://github.com/psauxwwf/garmin-mcp",
-          "garmin-mcp"
-        ],
+        "command": ["garmin-mcp", "serve"],
         "pool": false
       }
     }
@@ -1045,7 +1014,7 @@ Add the server to your global opencode config at `~/.config/opencode/opencode.js
 }
 ```
 
-Restart opencode after saving the file. The first `uvx` invocation downloads and caches the package, so the initial startup may take a few seconds.
+Restart opencode after saving the file. If `garmin-mcp` is not on `PATH`, use its full path in `command`, e.g. `["/home/you/.local/bin/garmin-mcp", "serve"]`.
 
 ### With Docker
 
@@ -1170,7 +1139,7 @@ docker compose run --rm garmin-mcp auth alice
 
 2. When prompted, enter your MFA code:
 
-```
+```text
 Garmin Connect MFA required. Please check your email/phone for the code.
 Enter MFA code: 123456
 ```
@@ -1207,8 +1176,7 @@ See [docker-compose.yaml](docker-compose.yaml) and the
 
 #### Using with Claude Desktop via Docker
 
-To use the Dockerized MCP server with Claude Desktop, you can configure it to communicate with the container. However, note that MCP servers typically communicate via stdio, which works best with direct process execution. For Docker-based deployments, consider using the standard `uvx` method shown in the [With Claude Desktop](#with-claude-desktop) section instead.
-
+To use the Dockerized MCP server with Claude Desktop, you can configure it to communicate with the container. However, note that MCP servers typically communicate via stdio, which works best with direct process execution. For Docker-based deployments, consider using the standard release binary method shown in the [With Claude Desktop](#with-claude-desktop) section instead.
 
 ## Usage Examples
 
@@ -1250,62 +1218,26 @@ a fallback.
 
 ### "Failed to spawn process: No such file or directory"
 
-If Claude Desktop can't find `uvx`, it's because `uvx` is not in the PATH that Claude Desktop uses. To fix this:
+If Claude Desktop can't find `garmin-mcp`, it's because `garmin-mcp` is not in the PATH that Claude Desktop uses. To fix this:
 
-1. Find where `uvx` is installed:
+1. Find where `garmin-mcp` is installed:
+
 ```bash
-which uvx
+which garmin-mcp
 ```
 
-2. Use the full path in your configuration. For example, if `uvx` is at `/Users/username/.cargo/bin/uvx`:
+2. Use the full path in your configuration. For example, if `garmin-mcp` is at `/home/you/.local/bin/garmin-mcp`:
+
 ```json
 {
   "mcpServers": {
     "garmin": {
-      "command": "/Users/username/.cargo/bin/uvx",
-      "args": [
-        "--python",
-        "3.13",
-        "--from",
-        "git+https://github.com/psauxwwf/garmin-mcp",
-        "garmin-mcp"
-      ]
+      "command": "/home/you/.local/bin/garmin-mcp",
+      "args": ["serve"]
     }
   }
 }
 ```
-
-### Windows: Smart App Control blocks `uv` / `uvx`
-
-On Windows 11 with **Smart App Control** enabled, `uv.exe` / `uvx.exe` may be blocked when launching garmin-mcp — including when `uv` tries to load an unsigned `garmin-mcp.exe` from a local `.venv`.
-
-This is **not** the same as Microsoft Defender Antivirus quarantine. Smart App Control is under:
-
-**Windows Security → App & browser control → Smart App Control**
-
-#### Symptoms
-- Smart App Control notification when running `uv`, `uvx`, or Claude Desktop with `command: "uvx"`
-- Claude Desktop fails to spawn the server even though `uvx` appears installed
-- Event Viewer → *Applications and Services Logs* → *Microsoft* → *Windows* → *CodeIntegrity* → *Operational* shows **CodeIntegrity Error 3077** mentioning `uv.exe` and `garmin-mcp.exe` (policy / Enterprise signing level)
-
-#### Confirm
-1. Smart App Control is **On** (Evaluation or Enforcement).
-2. Check the CodeIntegrity Operational log for event **3077** around the failed launch.
-3. Defender “Virus & threat protection” history may be empty — that does not rule SAC out.
-
-#### Recoveries (prefer keeping Smart App Control on)
-1. Install or reinstall `uv` via a packaged channel, then verify in PowerShell:
-   ```powershell
-   winget install --id=astral-sh.uv -e
-   # or: scoop install main/uv
-   uvx --version
-   ```
-2. Point Claude Desktop at the full path to `uvx.exe` (same idea as the PATH troubleshooting above), for example:
-   ```json
-   "command": "C:\\Users\\<you>\\.local\\bin\\uvx.exe"
-   ```
-3. If Enforcement still blocks loading `garmin-mcp.exe`, you may need an admin/policy exception for that binary path. Turning Smart App Control off globally is a last resort, not the default advice.
-4. If local uvx remains blocked, use the Docker Compose install path instead.
 
 ### Login Issues
 
@@ -1333,7 +1265,7 @@ MCP servers run as background processes without direct terminal access. If your 
 The easiest way to handle MFA is using the dedicated authentication tool:
 
 ```bash
-garmin-mcp-auth
+garmin-mcp auth
 ```
 
 This saves OAuth tokens to `~/.garminconnect` for future use. The server will automatically use these tokens when running in Claude Desktop or other MCP clients.
@@ -1342,19 +1274,19 @@ This saves OAuth tokens to `~/.garminconnect` for future use. The server will au
 
 ```bash
 # Use environment variables for credentials
-GARMIN_EMAIL=you@example.com GARMIN_PASSWORD=secret garmin-mcp-auth
+GARMIN_EMAIL=you@example.com GARMIN_PASSWORD=secret garmin-mcp auth
 
 # Verify existing tokens
-garmin-mcp-auth --verify
+garmin-mcp auth --verify
 
 # Show where tokens are looked up, what is on disk, and whether they work
-garmin-mcp-auth --diagnose
+garmin-mcp auth --diagnose
 
 # Force re-authentication (e.g., when tokens expire)
-garmin-mcp-auth --force-reauth
+garmin-mcp auth --force-reauth
 
 # Use custom token location
-garmin-mcp-auth --token-path ~/.garmin_tokens
+garmin-mcp auth --token-path ~/.garmin_tokens
 ```
 
 #### Alternative: Manual First Run
@@ -1369,7 +1301,7 @@ chmod 600 ~/.garmin_email ~/.garmin_password
 
 # Run the authentication CLI before starting the server
 GARMIN_EMAIL_FILE=~/.garmin_email GARMIN_PASSWORD_FILE=~/.garmin_password \
-  uvx --python 3.13 --from git+https://github.com/psauxwwf/garmin-mcp garmin-mcp-auth
+  garmin-mcp auth
 
 # Enter MFA code when prompted
 # Tokens will be saved automatically
@@ -1382,14 +1314,8 @@ After initial authentication, configure Claude Desktop **without** credentials (
 {
   "mcpServers": {
     "garmin": {
-      "command": "uvx",
-      "args": [
-        "--python",
-        "3.13",
-        "--from",
-        "git+https://github.com/psauxwwf/garmin-mcp",
-        "garmin-mcp"
-      ]
+      "command": "garmin-mcp",
+      "args": ["serve"]
     }
   }
 }
@@ -1401,39 +1327,44 @@ If using Docker, follow the [Handling MFA with Docker](#handling-mfa-with-docker
 
 #### Troubleshooting MFA
 
-**Error: "MFA required; run 'garmin-mcp-auth' before starting the server."**
+**Error: "MFA required; run 'garmin-mcp auth' before starting the server."**
 
 Solution:
+
 1. Open terminal
-2. Run: `garmin-mcp-auth`
+2. Run: `garmin-mcp auth`
 3. Enter credentials and MFA code
 4. Restart Claude Desktop
 
 **Token Expired**
 
 OAuth tokens expire periodically (approximately every 6 months). Re-authenticate:
+
 ```bash
-garmin-mcp-auth --force-reauth
+garmin-mcp auth --force-reauth
 ```
 
 **Verify Tokens Work**
+
 ```bash
-garmin-mcp-auth --verify
+garmin-mcp auth --verify
 ```
 
-**`garmin-mcp-auth` succeeded, but the server still cannot log in**
+**`garmin-mcp auth` succeeded, but the server still cannot log in**
 
 The server loads tokens only from `garmin_tokens.json` inside the token
 directory (`$GARMINTOKENS`, default `~/.garminconnect`). Its startup error says
 what it found there: no directory, no token file, a file it cannot read, or
 tokens Garmin rejected. The usual cause is the MCP client starting the server
 with a different `GARMINTOKENS` or `HOME` than the shell that ran
-`garmin-mcp-auth` (common with Claude Desktop on Windows), so the two resolve
+`garmin-mcp auth` (common with Claude Desktop on Windows), so the two resolve
 to different directories. Compare them with:
+
 ```bash
-garmin-mcp-auth --diagnose
+garmin-mcp auth --diagnose
 ```
-The `~/.garminconnect_base64` file that `garmin-mcp-auth` also writes is a copy
+
+The `~/.garminconnect_base64` file that `garmin-mcp auth` also writes is a copy
 for other garminconnect-based tools; the server does not read it.
 
 ## Testing
@@ -1488,14 +1419,24 @@ uv run pytest tests/e2e/ -m e2e -v
 - **Fixtures** (`tests/fixtures/`): Shared mock API responses and captured payloads
 - **End-to-end tests** (`tests/e2e/`): Test with real MCP server and Garmin API (requires valid credentials). Only run with `-m e2e`.
 
-## Reinstalling from local path
+## Updating the binary
 
-From the root of your local checkout:
+To update the installed release binary, download the latest
+[release](https://github.com/psauxwwf/garmin-mcp/releases) archive over the
+existing one:
 
 ```bash
-uv tool install --python 3.13 --force .
+curl -fsSL -o /tmp/garmin-mcp-linux.tar.gz \
+  https://github.com/psauxwwf/garmin-mcp/releases/download/v1.1.0/garmin-mcp-linux.tar.gz
+tar -xzf /tmp/garmin-mcp-linux.tar.gz -C ~/.local/bin
 ```
 
+Or, from the root of your local checkout, rebuild and copy the fresh binary:
+
+```bash
+task build
+cp dist/garmin-mcp ~/.local/bin/garmin-mcp
+```
 
 ### Pool swimming workouts
 
