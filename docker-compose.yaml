@@ -6,14 +6,16 @@
 # then:
 #   docker compose up -d --build
 #
-# The service serves HTTPS directly on port 8000 inside the container (mapped
-# to host port 443 by default). Certificates are read from /certs, mounted
-# read-only from ./store/certs:
-#   ./store/certs/fullchain.pem -> /certs/fullchain.pem
-#   ./store/certs/privkey.pem  -> /certs/privkey.pem
+# The service serves plain HTTP on port 8000, published only on 127.0.0.1.
+# A reverse proxy on this host terminates TLS and forwards to 127.0.0.1:8000
+# (or reaches garmin-mcp:8000 over the shared zver network).
 #
-# Issue a certificate on the host and copy/reload it automatically on renewal
-# (certbot.timer renews it; run from the repo root, adjust the domain/email):
+# Direct TLS inside the container is optional and disabled by default. To
+# enable it, uncomment the SSL env vars and ./store/certs volume below and
+# switch the healthcheck URL to https://127.0.0.1:8000/healthz.
+#
+# Certbot (optional, for direct TLS or for the reverse proxy; certbot.timer
+# renews it automatically; run from the repo root, adjust the domain):
 #   sudo certbot certonly --standalone -d garmin.example.com \
 #     --agree-tos --register-unsafely-without-email \
 #     --deploy-hook "install -D -o 1000 -g 1000 -m 0644 /etc/letsencrypt/live/garmin.example.com/fullchain.pem $PWD/store/certs/fullchain.pem && install -D -o 1000 -g 1000 -m 0600 /etc/letsencrypt/live/garmin.example.com/privkey.pem $PWD/store/certs/privkey.pem && docker compose -f $PWD/docker-compose.yaml restart garmin-mcp || true"
@@ -31,54 +33,49 @@ services:
       cache_to:
         - type=inline
     container_name: garmin-mcp
-    hostname: garmin-mcp
+    volumes:
+      # Multi-user data dir (users.json + per-user tokens and FIT configs).
+      # Host directory is owned by the host user; match uid/gid with
+      # GARMIN_UID/GARMIN_GID if they differ from 1000 (see `user:` below).
+      - ./store/garmin-mcp-data:/data
+      # Optional direct TLS: Certbot certificate and private key.
+      # - ./store/certs:/certs:ro
     environment:
       # Persisted data dir: users.json (API-key hashes) and per-user tokens
       # under users/<name>/garmin_tokens.json.
       GARMIN_MCP_DATA_DIR: /data
       GARMIN_MCP_TRANSPORT: streamable-http
+      # Must bind 0.0.0.0 inside the container so the published port and the
+      # zver network can reach it (host exposure is limited by ports: below).
       GARMIN_MCP_HOST: 0.0.0.0
       GARMIN_MCP_PORT: "8000"
       # Stateless HTTP avoids binding MCP sessions to a single worker/key and
       # is recommended for long-lived remote deployments.
       GARMIN_MCP_STATELESS_HTTP: "${GARMIN_MCP_STATELESS_HTTP:-true}"
       GARMIN_TZ: "${GARMIN_TZ:-UTC}"
-      # TLS certificate paths inside the container (mounted from ./store/certs).
-      GARMIN_MCP_SSL_CERTFILE: "${GARMIN_MCP_SSL_CERTFILE:-/certs/fullchain.pem}"
-      GARMIN_MCP_SSL_KEYFILE: "${GARMIN_MCP_SSL_KEYFILE:-/certs/privkey.pem}"
-
-    volumes:
-      # Multi-user data dir (users.json + per-user tokens and FIT configs).
-      # Host directory is owned by the host user; match uid/gid with
-      # GARMIN_UID/GARMIN_GID if they differ from 1000 (see `user:` below).
-      - ./store/garmin-mcp-data:/data
-      # Certbot certificate (fullchain.pem) and private key (privkey.pem).
-      - ./store/certs:/certs:ro
-
-    # Publish the HTTPS MCP endpoint. Default listens on 0.0.0.0:443; set
-    # GARMIN_MCP_BIND_ADDR=127.0.0.1 to keep it behind a local reverse proxy.
+      # Optional direct TLS (disabled by default; normally terminated by the
+      # reverse proxy). Uncomment both and the ./store/certs volume to enable.
+      # GARMIN_MCP_SSL_CERTFILE: "/certs/fullchain.pem"
+      # GARMIN_MCP_SSL_KEYFILE: "/certs/privkey.pem"
+    # Publish the HTTP MCP endpoint on localhost for the reverse proxy.
     ports:
-      - "${GARMIN_MCP_BIND_ADDR:-0.0.0.0}:${GARMIN_MCP_HOST_PORT:-443}:8000/tcp"
-
+      - '${GARMIN_MCP_BIND_ADDR:-127.0.0.1}:${GARMIN_MCP_HOST_PORT:-8000}:8000/tcp'
     networks:
       zver:
-
     restart: unless-stopped
-    # Matches the unprivileged `garmin` user created in the Dockerfile (uid/gid
-    # 1000). Set GARMIN_UID/GARMIN_GID when mounting host directories.
-    user: "${GARMIN_UID:-1000}:${GARMIN_GID:-1000}"
-    init: true
-    stdin_open: true
-    tty: true
-
     healthcheck:
-      # Local TLS probe: -k because the URL uses 127.0.0.1 while the cert is
-      # issued for the public domain.
-      test: ["CMD", "curl", "-fsSk", "https://127.0.0.1:8000/healthz"]
+      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz" ]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 30s
+    # Matches the unprivileged `garmin` user created in the Dockerfile (uid/gid
+    # 1000). Set GARMIN_UID/GARMIN_GID when mounting host directories.
+    user: "${GARMIN_UID:-1000}:${GARMIN_GID:-1000}"
+    hostname: garmin-mcp
+    init: true
+    stdin_open: true
+    tty: true
 
 # User management (run after `task build`; uses the same ./store data dir):
 #   docker compose run --rm garmin-mcp user add alice

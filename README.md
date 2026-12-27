@@ -1049,14 +1049,18 @@ The image runs the prebuilt Nuitka executable (`dist/garmin-mcp`) on
 `debian:13-slim` as an unprivileged `garmin` user (uid/gid 1000). Build the
 binary once before building the image. The container always uses the multi-user
 HTTP layout: credentials are stored per user in `GARMIN_MCP_DATA_DIR` (`/data`)
-and every request authenticates with a per-user API key. It serves HTTPS
-directly using certificates mounted from `./store/certs` at `/certs`.
+and every request authenticates with a per-user API key. By default the
+container serves plain HTTP on port 8000, published on `127.0.0.1:8000` for a
+reverse proxy that terminates TLS. Direct TLS inside the container is optional
+and disabled by default (enable it with `GARMIN_MCP_SSL_CERTFILE` and
+`GARMIN_MCP_SSL_KEYFILE`, mounting `./store/certs` at `/certs`).
 
-#### TLS Certificates with Certbot
+#### Optional TLS Certificates with Certbot
 
-On the server, point DNS for the domain (e.g. `garmin.example.com`) at the host
-and make sure port 80 is free for the ACME HTTP-01 challenge. Install certbot
-and issue the certificate from the repository root:
+If you terminate TLS inside `garmin-mcp` (instead of a reverse proxy), point
+DNS for the domain (e.g. `garmin.example.com`) at the host, make sure port 80
+is free for the ACME HTTP-01 challenge, install certbot and issue the
+certificate from the repository root:
 
 ```bash
 sudo apt-get install -y certbot
@@ -1085,7 +1089,9 @@ sudo certbot renew --dry-run
 task build
 ```
 
-2. Issue the TLS certificate (see [TLS Certificates with Certbot](#tls-certificates-with-certbot)); this fills `./store/certs/`.
+2. Optional: for direct TLS, issue the certificate (see
+   [Optional TLS Certificates with Certbot](#optional-tls-certificates-with-certbot))
+   and enable the SSL env vars/volume in `docker-compose.yaml`.
 
 3. Create a user and authenticate it with Garmin Connect (including MFA if
    enabled). Save the API key printed by the first command:
@@ -1095,7 +1101,7 @@ docker compose run --rm garmin-mcp user add alice
 docker compose run --rm garmin-mcp auth alice
 ```
 
-4. Build and start the container (HTTPS on port 443, mapped to container port 8000):
+4. Build and start the container (HTTP on `127.0.0.1:8000` for the reverse proxy):
 
 ```bash
 docker compose up -d --build
@@ -1107,10 +1113,11 @@ docker compose up -d --build
 docker compose logs -f garmin-mcp
 ```
 
-Compose bind-mounts `./store/garmin-mcp-data` to `/data` and
-`./store/certs` to `/certs` (read-only). Clients connect to
-`https://garmin.example.com/mcp` with `Authorization: Bearer <key>`. Override
-the host port with `GARMIN_MCP_HOST_PORT` (default `443`).
+Compose bind-mounts `./store/garmin-mcp-data` to `/data`. Clients connect
+through the reverse proxy (e.g. `https://garmin.example.com/mcp`) with
+`Authorization: Bearer <key>`. Override the local bind address/port with
+`GARMIN_MCP_BIND_ADDR` / `GARMIN_MCP_HOST_PORT` (defaults `127.0.0.1` /
+`8000`).
 
 #### Using Docker Directly
 
@@ -1128,17 +1135,14 @@ docker run --rm -it \
   -v "$PWD/store/garmin-mcp-data:/data" \
   garmin-mcp auth alice
 
-# Run the HTTPS server (fullchain.pem and privkey.pem in ./store/certs)
+# Run the HTTP server on localhost for the reverse proxy
 docker run -d --name garmin-mcp \
   -e GARMIN_MCP_TRANSPORT=streamable-http \
   -e GARMIN_MCP_HOST=0.0.0.0 \
   -e GARMIN_MCP_DATA_DIR=/data \
   -e GARMIN_MCP_STATELESS_HTTP=true \
-  -e GARMIN_MCP_SSL_CERTFILE=/certs/fullchain.pem \
-  -e GARMIN_MCP_SSL_KEYFILE=/certs/privkey.pem \
-  -p 443:8000 \
+  -p 127.0.0.1:8000:8000 \
   -v "$PWD/store/garmin-mcp-data:/data" \
-  -v "$PWD/store/certs:/certs:ro" \
   garmin-mcp
 ```
 
