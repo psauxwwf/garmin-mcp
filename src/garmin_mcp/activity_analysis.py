@@ -19,6 +19,9 @@ import os
 import zipfile
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
+from mcp.server.auth.middleware.auth_context import get_access_token
+
+from garmin_mcp import users
 from garmin_mcp.activity_management import sanitize_lap_distance
 
 try:
@@ -1388,8 +1391,32 @@ _PARENT_TYPE_IDS = {"running": 1, "cycling": 2}
 _DEFAULT_FIT_CONFIG = "~/.garminconnect_fit_config.json"
 
 
+def _authenticated_username() -> Optional[str]:
+    """Return the authenticated multi-user subject, or None in legacy mode.
+
+    HTTP requests authenticated by the multi-user token verifier carry the
+    username in ``AccessToken.subject``. Legacy single-user HTTP uses the
+    synthetic subject ``"default"`` and stdio has no access token at all; both
+    keep the legacy shared config path.
+    """
+    token = get_access_token()
+    subject = token.subject if token is not None else None
+    if not subject or subject == "default":
+        return None
+    return subject
+
+
 def _get_fit_config_path() -> str:
-    """Path to the JSON config that stores the default download directory."""
+    """Path to the JSON config that stores the default download directory.
+
+    In multi-user HTTP mode (a real authenticated user subject) the config is
+    stored per user under the users data directory. Otherwise the legacy
+    shared path is used: ``$GARMIN_FIT_CONFIG`` or
+    ``~/.garminconnect_fit_config.json``.
+    """
+    subject = _authenticated_username()
+    if subject is not None:
+        return os.path.join(users.user_token_path(subject), "fit_config.json")
     return os.getenv("GARMIN_FIT_CONFIG") or _DEFAULT_FIT_CONFIG
 
 
@@ -1409,7 +1436,7 @@ def _write_fit_config(dir_path: str) -> None:
     path = os.path.expanduser(_get_fit_config_path())
     parent = os.path.dirname(path)
     if parent:
-        os.makedirs(parent, exist_ok=True)
+        os.makedirs(parent, mode=0o700, exist_ok=True)
     cfg = _read_fit_config()
     cfg["download_dir"] = dir_path
     with open(path, "w", encoding="utf-8") as f:
@@ -3173,7 +3200,8 @@ def register_tools(app):
         Directory resolution (first match wins):
           1. output_dir argument (one-off; not persisted)
           2. GARMIN_FIT_DOWNLOAD_DIR environment variable
-          3. persisted config (set via set_fit_download_dir)
+          3. persisted config (set via set_fit_download_dir; per-user in
+             multi-user HTTP mode, legacy shared file otherwise)
         If none is configured, returns status "needs_setup" with a suggested
         default (the server's current working directory). In that case, ask the
         user where to save, call set_fit_download_dir(path), then call this tool
@@ -3263,9 +3291,12 @@ def register_tools(app):
     async def set_fit_download_dir(path: str) -> str:
         """Set and persist the default directory for downloaded activity files.
 
-        Stores the absolute path in a small JSON config file
-        (~/.garminconnect_fit_config.json, overridable via GARMIN_FIT_CONFIG) so
-        download_activity_file can save files without asking again.
+        Stores the absolute path in a small JSON config file so
+        download_activity_file can save files without asking again. In
+        multi-user HTTP mode the config is stored per authenticated user at
+        <GARMIN_MCP_DATA_DIR>/users/<username>/fit_config.json. In legacy
+        single-user/stdio mode it uses ~/.garminconnect_fit_config.json,
+        overridable via GARMIN_FIT_CONFIG.
 
         Args:
             path: Directory where activity files (.fit/.gpx/.tcx/.csv) are saved.
