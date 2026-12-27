@@ -1061,7 +1061,7 @@ and issue the certificate from the repository root:
 ```bash
 sudo apt-get install -y certbot
 sudo certbot certonly --standalone -d garmin.example.com \
-  --agree-tos --email admin@example.com \
+  --agree-tos --register-unsafely-without-email \
   --deploy-hook "install -D -o 1000 -g 1000 -m 0644 /etc/letsencrypt/live/garmin.example.com/fullchain.pem $PWD/store/certs/fullchain.pem && install -D -o 1000 -g 1000 -m 0600 /etc/letsencrypt/live/garmin.example.com/privkey.pem $PWD/store/certs/privkey.pem && docker compose -f $PWD/docker-compose.yaml restart garmin-mcp || true"
 ```
 
