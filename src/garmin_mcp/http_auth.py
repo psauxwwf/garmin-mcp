@@ -1,24 +1,26 @@
-"""Shared-secret bearer auth for the HTTP transports (#339).
+"""Bearer authentication for the HTTP transports via MCP SDK TokenVerifier.
 
 GARMIN_MCP_TRANSPORT=streamable-http|sse serves full read/write access to the
-Garmin account. With GARMIN_MCP_HTTP_TOKEN set, every request must carry
-``Authorization: Bearer <token>``; the liveness and readiness probes stay open
-because they reveal nothing beyond "up" and "logged in".
+Garmin account.  When users exist in ``users.json`` (managed by
+``garmin-mcp user ...`` under ``GARMIN_MCP_DATA_DIR``), every request must carry
+that user's API key as ``Authorization: Bearer <key>``.  Without configured
+users, the legacy shared secret ``GARMIN_MCP_HTTP_TOKEN`` may be used instead.
+The liveness and readiness probes stay open because they reveal nothing beyond
+"up" and "logged in".
 
-FastMCP builds its Starlette app inside streamable_http_app() / sse_app() and
-offers no middleware hook short of the full OAuth resource-server setup (its
-AuthSettings require an issuer URL), so the built app is wrapped instead.
+The MCP SDK's built-in resource-server auth (``MCPServer(auth=..., token_verifier=...)``)
+validates each MCP request; custom routes such as ``/healthz`` and ``/readyz``
+remain unauthenticated.
 """
 
 import hmac
 import ipaddress
 import os
 
-from starlette.responses import JSONResponse
+from mcp.server.auth.provider import AccessToken, TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 
-# Probes carry no Garmin data and are polled by orchestrators that usually
-# cannot attach headers.
-UNAUTHENTICATED_PATHS = frozenset({"/healthz", "/readyz"})
+from garmin_mcp import users
 
 
 def resolve_http_token() -> str | None:
@@ -38,58 +40,97 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-class BearerTokenGate:
-    """ASGI wrapper that rejects HTTP requests without the shared bearer token."""
+def _url_host(host: str) -> str:
+    """Format a bind address for use in an HTTP URL (brackets around IPv6)."""
+    host = host.strip() or "127.0.0.1"
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if ":" in host:
+        return f"[{host}]"
+    return host
 
-    def __init__(self, app, token: str):
-        self._app = app
-        self._token = token.encode("utf-8")
 
-    def authorized(self, scope) -> bool:
-        for name, value in scope.get("headers") or ():
-            if name.lower() != b"authorization":
-                continue
-            scheme, _, credential = value.strip().partition(b" ")
-            return scheme.lower() == b"bearer" and hmac.compare_digest(
-                credential.strip(), self._token
+def build_auth_settings(host: str, port: int) -> AuthSettings:
+    """Build SDK auth settings for an HTTP bind address.
+
+    ``resource_server_url`` stays None: this server is a plain bearer-token
+    resource server with no OAuth authorization flow, so the SDK must not
+    advertise protected-resource metadata or require an OAuth resource.
+    """
+    return AuthSettings(
+        issuer_url=f"http://{_url_host(host)}:{port}",
+        resource_server_url=None,
+    )
+
+
+class GarminTokenVerifier(TokenVerifier):
+    """Verify bearer tokens against multi-user API keys or the legacy token.
+
+    The active mode is decided per request from the current store contents:
+    if any users are configured, only their API keys are accepted and the
+    legacy token is ignored; otherwise the legacy shared secret is accepted.
+    """
+
+    def __init__(
+        self,
+        store: users.UserStore | None = None,
+        legacy_token: str | None = None,
+    ):
+        if store is None:
+            # Resolve the users.json path once at construction so later env
+            # changes cannot point this verifier at a different store.
+            store = users.UserStore(os.path.abspath(users.get_users_file()))
+        self._store = store
+        normalized = (legacy_token or "").strip()
+        self._legacy_token = normalized or None
+
+    @property
+    def store(self) -> users.UserStore:
+        """The hot-reloading user store backing this verifier."""
+        return self._store
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if not token or not token.strip():
+            return None
+
+        self._store.reload_if_changed()
+
+        if self._store.snapshot():
+            username = self._store.find_by_key(token)
+            if username is None:
+                return None
+            return AccessToken(
+                token=token,
+                client_id=username,
+                subject=username,
+                scopes=[],
             )
-        return False
 
-    async def __call__(self, scope, receive, send):
-        if (
-            scope["type"] == "http"
-            and scope.get("path") not in UNAUTHENTICATED_PATHS
-            and not self.authorized(scope)
+        if self._legacy_token is not None and hmac.compare_digest(
+            token, self._legacy_token
         ):
-            response = JSONResponse(
-                {
-                    "error": "unauthorized",
-                    "detail": "Send 'Authorization: Bearer <GARMIN_MCP_HTTP_TOKEN>'.",
-                },
-                status_code=401,
-                headers={"WWW-Authenticate": 'Bearer realm="garmin-mcp"'},
+            return AccessToken(
+                token=token,
+                client_id="default",
+                subject="default",
+                scopes=[],
             )
-            await response(scope, receive, send)
-            return
-        await self._app(scope, receive, send)
+        return None
 
 
-def install_http_bearer_auth(fastmcp, token: str) -> None:
-    """Make fastmcp's HTTP apps require the bearer token on every request."""
-    for builder_name in ("streamable_http_app", "sse_app"):
-        builder = getattr(fastmcp, builder_name)
-
-        def build(*args, _builder=builder, **kwargs):
-            return BearerTokenGate(_builder(*args, **kwargs), token)
-
-        setattr(fastmcp, builder_name, build)
+def auth_is_configured(store: users.UserStore, legacy_token: str | None) -> bool:
+    """True when either configured users or a legacy shared token enable auth."""
+    store.reload_if_changed()
+    return bool(store.snapshot()) or legacy_token is not None
 
 
 def exposure_warning(host: str, port: int) -> str:
-    """Startup warning for an HTTP bind beyond loopback with no token."""
+    """Startup warning for an HTTP bind beyond loopback with no auth configured."""
     return (
         f"WARNING: GARMIN_MCP_HOST={host} accepts connections from other machines "
-        f"and GARMIN_MCP_HTTP_TOKEN is not set: anyone who can reach port {port} "
-        "has full read/write access to the Garmin account. Set "
-        "GARMIN_MCP_HTTP_TOKEN, or front the server with an authenticating proxy."
+        f"and no HTTP authentication is configured: anyone who can reach port {port} "
+        "has full read/write access to the Garmin account. Add a user with "
+        "'garmin-mcp user add <name>' (stored under GARMIN_MCP_DATA_DIR, default "
+        "~/.garmin-mcp), or set the legacy GARMIN_MCP_HTTP_TOKEN, or front the "
+        "server with an authenticating proxy."
     )
