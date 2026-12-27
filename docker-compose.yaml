@@ -18,6 +18,8 @@
 #     --agree-tos --register-unsafely-without-email \
 #     --deploy-hook "install -D -o 1000 -g 1000 -m 0644 /etc/letsencrypt/live/garmin.example.com/fullchain.pem $PWD/store/certs/fullchain.pem && install -D -o 1000 -g 1000 -m 0600 /etc/letsencrypt/live/garmin.example.com/privkey.pem $PWD/store/certs/privkey.pem && docker compose -f $PWD/docker-compose.yaml restart garmin-mcp || true"
 # After renewal, certbot's deploy hook copies the files and restarts the container.
+# To remove only this certificate later (other certbot certs stay untouched):
+#   sudo certbot delete --cert-name garmin.example.com
 services:
   garmin-mcp:
     image: ghcr.io/psauxwwf/garmin-mcp:latest
