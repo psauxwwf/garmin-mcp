@@ -30,12 +30,14 @@ async def test_mcp_v2_lists_and_calls_registered_garmin_tool():
 
 
 @pytest.mark.parametrize("transport", ["stdio", "sse", "streamable-http"])
-def test_main_passes_transport_options_to_mcp_v2(monkeypatch, transport):
+def test_main_passes_transport_options_to_mcp_v2(monkeypatch, transport, tmp_path):
     calls = []
     monkeypatch.setenv("GARMIN_MCP_TRANSPORT", transport)
     monkeypatch.setenv("GARMIN_MCP_HOST", "127.0.0.1")
     monkeypatch.setenv("GARMIN_MCP_PORT", "9876")
     monkeypatch.setenv("GARMIN_MCP_STATELESS_HTTP", "true")
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("GARMIN_MCP_HTTP_TOKEN", raising=False)
     monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
     monkeypatch.setattr(MCPServer, "run", lambda self, **kwargs: calls.append(kwargs))
 

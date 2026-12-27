@@ -25,6 +25,8 @@ from garminconnect import (
 
 # Import all modules
 from garmin_mcp import token_utils
+from garmin_mcp import http_auth
+from garmin_mcp import users
 from garmin_mcp import activity_management
 from garmin_mcp import health_wellness
 from garmin_mcp import user_profile
@@ -804,9 +806,29 @@ def main():
     activity_analysis.configure(garmin_client)
     calendar_events.configure(garmin_client)
 
+    # HTTP bearer auth is wired through MCP SDK resource-server auth for network
+    # transports only. Configured users take precedence over the legacy shared
+    # token; with neither, the HTTP endpoint stays open (fine on loopback).
+    http_store = None
+    http_token = None
+    http_users_configured = False
+    http_auth_enabled = False
+    if transport != "stdio":
+        http_store = users.UserStore()
+        http_users_configured = bool(http_store.snapshot())
+        http_token = http_auth.resolve_http_token()
+        http_auth_enabled = http_auth.auth_is_configured(http_store, http_token)
+
     # Create the MCP app, wrapped so the env-var filter can drop tools.
     # MCP v2 receives HTTP transport options at run time, not construction.
-    fastmcp = MCPServer("Garmin Connect v1.0")
+    if http_auth_enabled and http_store is not None:
+        fastmcp = MCPServer(
+            "Garmin Connect v1.0",
+            auth=http_auth.build_auth_settings(http_host, http_port),
+            token_verifier=http_auth.GarminTokenVerifier(http_store, http_token),
+        )
+    else:
+        fastmcp = MCPServer("Garmin Connect v1.0")
     app = _ToolFilter(fastmcp, enabled_tools, disabled_tools, profile_tools)
     if profile_tools is not None:
         profile_name = os.getenv("GARMIN_TOOL_PROFILE", "").strip().lower()
@@ -888,18 +910,22 @@ def main():
             status_code, body = _readiness(pending_client)
             return JSONResponse(body, status_code=status_code)
 
-        # Optional shared secret (#339). Without it the endpoint is open, which
-        # is fine on loopback and dangerous anywhere else.
-        from garmin_mcp import http_auth
-
-        http_token = http_auth.resolve_http_token()
-        if http_token:
-            http_auth.install_http_bearer_auth(fastmcp, http_token)
-            print(
-                "HTTP requests must send 'Authorization: Bearer <GARMIN_MCP_HTTP_TOKEN>'; "
-                "/healthz and /readyz stay open.",
-                file=sys.stderr,
-            )
+        # With auth enabled the SDK protects the MCP routes while custom routes
+        # (/healthz, /readyz) stay open. Without users or a legacy token the
+        # endpoint is open, which is fine on loopback and dangerous anywhere else.
+        if http_auth_enabled:
+            if http_users_configured:
+                print(
+                    "HTTP requests must send 'Authorization: Bearer <key>' (a user API key); "
+                    "/healthz and /readyz stay open.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "HTTP requests must send 'Authorization: Bearer <GARMIN_MCP_HTTP_TOKEN>'; "
+                    "/healthz and /readyz stay open.",
+                    file=sys.stderr,
+                )
         elif not http_auth.is_loopback(http_host):
             print(http_auth.exposure_warning(http_host, http_port), file=sys.stderr)
 

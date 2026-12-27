@@ -1,4 +1,4 @@
-"""GARMIN_MCP_HTTP_TOKEN gates the HTTP transports with a bearer token (#339)."""
+"""HTTP bearer auth via MCP SDK TokenVerifier (#339, multi-user keys)."""
 
 from unittest.mock import Mock
 
@@ -7,22 +7,25 @@ from mcp.server import MCPServer as FastMCP
 from starlette.testclient import TestClient
 
 import garmin_mcp
-from garmin_mcp import http_auth
+from garmin_mcp import http_auth, users
 
 TOKEN = "s3cret-token"
 
 
 @pytest.fixture
-def http_env(monkeypatch):
+def http_env(monkeypatch, tmp_path):
     for name in (
         "GARMIN_MCP_HOST",
         "GARMIN_MCP_PORT",
         "GARMIN_MCP_HTTP_TOKEN",
         "GARMIN_MCP_STATELESS_HTTP",
+        "GARMIN_MCP_TRANSPORT",
         "GARMIN_ENABLED_TOOLS",
         "GARMIN_DISABLED_TOOLS",
+        "GARMIN_TOOL_PROFILE",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
     return monkeypatch
 
@@ -64,7 +67,6 @@ def test_streamable_http_requires_the_token(http_env):
 
     assert anonymous.status_code == 401
     assert anonymous.headers["WWW-Authenticate"].startswith("Bearer")
-    assert anonymous.json()["error"] == "unauthorized"
     assert wrong_token.status_code == 401
     assert wrong_scheme.status_code == 401
     # The handshake itself rejects an empty body, but auth let it through.
@@ -84,20 +86,39 @@ def test_sse_requires_the_token(http_env):
             "/messages/", json={}, headers={"Authorization": f"Bearer {TOKEN}"}
         )
         probe = client.get("/healthz")
+        ready = client.get("/readyz")
 
     assert anonymous.status_code == 401
     assert messages.status_code == 401
     assert with_token.status_code != 401
     assert probe.status_code == 200
+    assert ready.status_code in (200, 503)
 
 
-def test_without_token_the_endpoint_stays_open(http_env):
+@pytest.mark.parametrize("transport", ["streamable-http", "sse"])
+def test_probes_stay_open_when_auth_is_configured(http_env, transport):
+    http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
+    app = _run_main_and_build(http_env, transport)
+
+    with TestClient(app) as client:
+        probe = client.get("/healthz")
+        ready = client.get("/readyz")
+
+    assert probe.status_code == 200 and probe.text == "ok"
+    assert ready.status_code in (200, 503)
+
+
+def test_without_auth_the_endpoint_stays_open(http_env):
     app = _run_main_and_build(http_env, "streamable-http")
 
     with TestClient(app) as client:
         response = client.post("/mcp", json={})
+        probe = client.get("/healthz")
+        ready = client.get("/readyz")
 
     assert response.status_code != 401
+    assert probe.status_code == 200
+    assert ready.status_code in (200, 503)
 
 
 def test_bearer_scheme_is_case_insensitive_and_token_is_not(http_env):
@@ -116,22 +137,82 @@ def test_bearer_scheme_is_case_insensitive_and_token_is_not(http_env):
     assert upper_token.status_code == 401
 
 
-def test_warns_when_bound_beyond_loopback_without_token(http_env, capsys):
+def test_multi_user_keys_are_accepted_and_legacy_token_is_ignored(http_env):
+    alice_key = users.add_user("alice")
+    bob_key = users.add_user("bob")
+    http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
+    app = _run_main_and_build(http_env, "streamable-http")
+
+    with TestClient(app) as client:
+        alice = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+        )
+        bob = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {bob_key}"}
+        )
+        unknown = client.post(
+            "/mcp", json={}, headers={"Authorization": "Bearer not-a-key"}
+        )
+        legacy = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+        anonymous = client.post("/mcp", json={})
+        probe = client.get("/healthz")
+        ready = client.get("/readyz")
+
+    assert alice.status_code != 401
+    assert bob.status_code != 401
+    assert unknown.status_code == 401
+    assert legacy.status_code == 401
+    assert anonymous.status_code == 401
+    assert probe.status_code == 200
+    assert ready.status_code in (200, 503)
+
+
+def test_multi_user_sse_requires_key(http_env):
+    alice_key = users.add_user("alice")
+    app = _run_main_and_build(http_env, "sse")
+
+    with TestClient(app) as client:
+        anonymous = client.get("/sse")
+        messages = client.post("/messages/", json={})
+        with_key = client.post(
+            "/messages/", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+        )
+
+    assert anonymous.status_code == 401
+    assert anonymous.headers["WWW-Authenticate"].startswith("Bearer")
+    assert messages.status_code == 401
+    assert with_key.status_code != 401
+
+
+def test_warns_when_bound_beyond_loopback_without_auth(http_env, capsys):
     http_env.setenv("GARMIN_MCP_HOST", "0.0.0.0")
     _run_main_and_build(http_env, "streamable-http")
 
     err = capsys.readouterr().err
     assert "WARNING: GARMIN_MCP_HOST=0.0.0.0" in err
+    assert "GARMIN_MCP_DATA_DIR" in err
     assert "GARMIN_MCP_HTTP_TOKEN" in err
 
 
-def test_no_warning_on_loopback_or_with_token(http_env, capsys):
+def test_no_warning_on_loopback_or_with_auth_configured(http_env, capsys):
     _run_main_and_build(http_env, "streamable-http")
     assert "WARNING" not in capsys.readouterr().err
 
     http_env.setenv("GARMIN_MCP_HOST", "0.0.0.0")
     http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
     _run_main_and_build(http_env, "streamable-http")
+    err = capsys.readouterr().err
+    assert "WARNING" not in err
+    assert "Authorization: Bearer" in err
+
+
+def test_no_warning_when_users_configured_even_without_legacy_token(http_env, capsys):
+    users.add_user("alice")
+    http_env.setenv("GARMIN_MCP_HOST", "0.0.0.0")
+    _run_main_and_build(http_env, "streamable-http")
+
     err = capsys.readouterr().err
     assert "WARNING" not in err
     assert "Authorization: Bearer" in err
@@ -150,6 +231,135 @@ def test_stdio_ignores_the_token(http_env, capsys):
     assert "Authorization" not in err
 
 
+class TestGarminTokenVerifier:
+    async def test_user_key_returns_access_token(self, http_env):
+        alice_key = users.add_user("alice")
+        verifier = http_auth.GarminTokenVerifier()
+
+        token = await verifier.verify_token(alice_key)
+
+        assert token is not None
+        assert token.token == alice_key
+        assert token.client_id == "alice"
+        assert token.subject == "alice"
+        assert token.scopes == []
+
+    async def test_unknown_key_is_rejected(self, http_env):
+        users.add_user("alice")
+        verifier = http_auth.GarminTokenVerifier()
+
+        assert await verifier.verify_token("unknown") is None
+
+    async def test_hot_reload_add_rotate_remove(self, http_env):
+        verifier = http_auth.GarminTokenVerifier()
+
+        alice_key = users.add_user("alice")
+        first = await verifier.verify_token(alice_key)
+        assert first is not None and first.subject == "alice"
+
+        rotated_key = users.rotate_key("alice")
+        assert await verifier.verify_token(alice_key) is None
+        rotated = await verifier.verify_token(rotated_key)
+        assert rotated is not None and rotated.subject == "alice"
+
+        users.remove_user("alice")
+        assert await verifier.verify_token(rotated_key) is None
+
+    async def test_hot_reload_external_rewrite(self, http_env):
+        old_key = users.add_user("alice")
+        verifier = http_auth.GarminTokenVerifier()
+        alice_record = users.get_user("alice")
+        assert alice_record is not None
+
+        new_key = "externally-rotated-key"
+        users.save_users(
+            {
+                "alice": {
+                    **alice_record,
+                    "key_sha256": users.hash_key(new_key),
+                }
+            }
+        )
+
+        # The old key's hash was replaced, so it must be rejected and the new
+        # key accepted without recreating the verifier.
+        assert await verifier.verify_token(old_key) is None
+        token = await verifier.verify_token(new_key)
+        assert token is not None and token.subject == "alice"
+
+    async def test_legacy_token_without_users_returns_default(self, http_env):
+        verifier = http_auth.GarminTokenVerifier(legacy_token=TOKEN)
+
+        token = await verifier.verify_token(TOKEN)
+
+        assert token is not None
+        assert token.token == TOKEN
+        assert token.client_id == "default"
+        assert token.subject == "default"
+        assert token.scopes == []
+
+        assert await verifier.verify_token("wrong") is None
+        assert await verifier.verify_token(TOKEN.upper()) is None
+
+    async def test_users_configured_ignore_legacy_token(self, http_env):
+        alice_key = users.add_user("alice")
+        verifier = http_auth.GarminTokenVerifier(legacy_token=TOKEN)
+
+        assert await verifier.verify_token(TOKEN) is None
+        token = await verifier.verify_token(alice_key)
+        assert token is not None and token.subject == "alice"
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+    async def test_blank_token_is_rejected(self, http_env, blank):
+        verifier = http_auth.GarminTokenVerifier(legacy_token=TOKEN)
+        assert await verifier.verify_token(blank) is None
+
+    async def test_no_users_no_legacy_token_rejects_everything(self, http_env):
+        verifier = http_auth.GarminTokenVerifier()
+        assert await verifier.verify_token(TOKEN) is None
+
+
+class TestAuthHelpers:
+    def test_resolve_http_token_treats_blank_as_unset(self, monkeypatch):
+        monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", "   ")
+        assert http_auth.resolve_http_token() is None
+        monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", " abc ")
+        assert http_auth.resolve_http_token() == "abc"
+
+    def test_auth_is_configured(self, http_env):
+        store = users.UserStore()
+        assert http_auth.auth_is_configured(store, None) is False
+        assert http_auth.auth_is_configured(store, TOKEN) is True
+
+        store = users.UserStore()
+        users.add_user("alice")
+        assert http_auth.auth_is_configured(store, None) is True
+
+    def test_build_auth_settings_has_no_resource_server_url(self):
+        settings = http_auth.build_auth_settings("127.0.0.1", 8000)
+        assert str(settings.issuer_url) == "http://127.0.0.1:8000"
+        assert settings.resource_server_url is None
+
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("::1", "http://[::1]:8000"),
+            ("[::1]", "http://[::1]:8000"),
+            ("0.0.0.0", "http://0.0.0.0:8000"),
+            ("garmin.internal", "http://garmin.internal:8000"),
+        ],
+    )
+    def test_build_auth_settings_formats_hosts(self, host, expected):
+        settings = http_auth.build_auth_settings(host, 8000)
+        assert str(settings.issuer_url) == expected
+
+    def test_exposure_warning_mentions_users_and_legacy_token(self):
+        warning = http_auth.exposure_warning("0.0.0.0", 8000)
+        assert "WARNING: GARMIN_MCP_HOST=0.0.0.0" in warning
+        assert "GARMIN_MCP_DATA_DIR" in warning
+        assert "GARMIN_MCP_HTTP_TOKEN" in warning
+
+
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
@@ -166,10 +376,3 @@ def test_stdio_ignores_the_token(http_env, capsys):
 )
 def test_is_loopback(host, expected):
     assert http_auth.is_loopback(host) is expected
-
-
-def test_resolve_http_token_treats_blank_as_unset(monkeypatch):
-    monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", "   ")
-    assert http_auth.resolve_http_token() is None
-    monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", " abc ")
-    assert http_auth.resolve_http_token() == "abc"
