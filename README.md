@@ -706,7 +706,7 @@ By default the server communicates over **stdio**, which is what Claude Desktop,
 - `GARMIN_MCP_TRANSPORT`: `stdio` (default), `streamable-http`, or `sse`
 - `GARMIN_MCP_HOST`: bind address for HTTP transports (default `127.0.0.1`; set to `0.0.0.0` only with multi-user users configured, together with `GARMIN_MCP_HTTP_TOKEN`, or behind an authenticating reverse proxy)
 - `GARMIN_MCP_PORT`: bind port for HTTP transports (default `8000`)
-- `GARMIN_MCP_HTTP_TOKEN`: shared secret for legacy single-user HTTP transports. When set and no multi-user users are configured, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint) and [Multi-user HTTP server](#multi-user-http-server).
+- `GARMIN_MCP_HTTP_TOKEN`: shared secret for legacy single-user HTTP transports. When set and no multi-user users are configured, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. If neither users nor this token are configured, the HTTP endpoint starts closed and every MCP request gets `401` until one is configured. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint) and [Multi-user HTTP server](#multi-user-http-server).
 - `GARMIN_MCP_SSL_CERTFILE` / `GARMIN_MCP_SSL_KEYFILE`: paths to a PEM certificate chain and private key; set both to serve HTTP transports directly over HTTPS (via uvicorn), or neither for plain HTTP. See [TLS Certificates with Certbot](#tls-certificates-with-certbot).
 - `GARMIN_MCP_STATELESS_HTTP`: set to `true` to run `streamable-http` without sessions (default `false`). The MCP SDK drops a stateful session after 30 minutes idle, so the first call after an idle gap gets `404 Session not found`; some clients (including claude.ai custom connectors) report that as a failed tool call rather than re-initializing and retrying. Stateless mode has no sessions to expire. No tool in this server depends on session state, so nothing is lost. Recommended for long-lived remote deployments.
 - `GARMIN_MCP_CALL_TIMEOUT`: per-request timeout in seconds for calls to Garmin (default `90`). Garmin's API occasionally stalls a single request indefinitely; without this bound the call hangs until the MCP client's own timeout fires and reports the whole server as unresponsive. On timeout the tool returns a clear, retry-able error instead. Set to `0` to disable the bound.
@@ -746,11 +746,12 @@ same `Authorization: Bearer …` header there. The comparison is constant-time.
 `/healthz` and `/readyz` never require the token, since they only report that
 the process is up and whether the Garmin login finished.
 
-Without the token the server still starts, but if `GARMIN_MCP_HOST` is not a
-loopback address it prints a warning on stderr that the account is exposed. A
-reverse proxy with its own authentication (nginx, Traefik, Authelia, etc.)
-remains a fine alternative; the token is the small, built-in option for the
-common self-hosted case.
+If neither users nor `GARMIN_MCP_HTTP_TOKEN` is configured, the HTTP endpoint
+still starts but stays closed: every MCP request (including on loopback)
+returns `401` until you add a user or set the token. On a non-loopback bind it
+also prints a warning on stderr explaining this. A reverse proxy with its own
+authentication (nginx, Traefik, Authelia, etc.) remains a fine alternative; the
+token is the small, built-in option for the common self-hosted case.
 
 ### Multi-user HTTP server
 
@@ -830,13 +831,16 @@ curl -i -H "Authorization: Bearer $GARMIN_KEY" https://host/mcp
 - Multi-user mode is active whenever `users.json` contains users. When it is
   active, HTTP requests use only user API keys; the legacy
   `GARMIN_MCP_HTTP_TOKEN` and env-account flows are not used for them. With no
-  users configured, legacy single-user HTTP mode remains. stdio stays
-  single-user via env vars or saved tokens as before.
-- Adding/rotating/removing users and keys takes effect without a restart in an
-  auth-enabled server. If the server was started fully open (no users and no
-  `GARMIN_MCP_HTTP_TOKEN`), restart it after adding the first user so bearer
-  auth is enabled. If it was started with `GARMIN_MCP_HTTP_TOKEN`, newly added
-  users are picked up without a restart.
+  users configured, the legacy shared token is accepted if
+  `GARMIN_MCP_HTTP_TOKEN` is set; otherwise the endpoint is closed (`401` on
+  every MCP request). stdio stays single-user via env vars or saved tokens as
+  before.
+- Adding/rotating/removing users and keys takes effect without a restart. A
+  server started with no users and no `GARMIN_MCP_HTTP_TOKEN` starts closed and
+  begins accepting per-user keys as soon as the first user is added, no restart
+  needed. If it was started with `GARMIN_MCP_HTTP_TOKEN`, newly added users are
+  picked up without a restart too; removing the last user closes the endpoint
+  again when no legacy token is configured.
 - `/healthz` and `/readyz` stay open for probes; see
   [Transport](#transport) for the multi-user `/readyz` response.
 - Serve the endpoint over HTTPS (reverse proxy such as nginx, Traefik, or

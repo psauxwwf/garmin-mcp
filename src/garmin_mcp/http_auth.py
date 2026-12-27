@@ -5,8 +5,10 @@ Garmin account.  When users exist in ``users.json`` (managed by
 ``garmin-mcp user ...`` under ``GARMIN_MCP_DATA_DIR``), every request must carry
 that user's API key as ``Authorization: Bearer <key>``.  Without configured
 users, the legacy shared secret ``GARMIN_MCP_HTTP_TOKEN`` may be used instead.
-The liveness and readiness probes stay open because they reveal nothing beyond
-"up" and "logged in".
+If neither is configured, the HTTP transport still starts but starts closed:
+every MCP request returns 401 until the first user is added or the legacy
+token is set.  The liveness and readiness probes stay open because they reveal
+nothing beyond "up" and "logged in".
 
 The MCP SDK's built-in resource-server auth (``MCPServer(auth=..., token_verifier=...)``)
 validates each MCP request; custom routes such as ``/healthz`` and ``/readyz``
@@ -69,6 +71,8 @@ class GarminTokenVerifier(TokenVerifier):
     The active mode is decided per request from the current store contents:
     if any users are configured, only their API keys are accepted and the
     legacy token is ignored; otherwise the legacy shared secret is accepted.
+    With no users and no legacy token every request is rejected (401), including
+    a server that started closed and gains its first user later.
     """
 
     def __init__(
@@ -121,6 +125,7 @@ class GarminTokenVerifier(TokenVerifier):
                 subject="default",
                 scopes=[],
             )
+
         return None
 
 
@@ -131,12 +136,16 @@ def auth_is_configured(store: users.UserStore, legacy_token: str | None) -> bool
 
 
 def exposure_warning(host: str, port: int) -> str:
-    """Startup warning for an HTTP bind beyond loopback with no auth configured."""
+    """Startup warning for an HTTP bind beyond loopback with no auth configured.
+
+    The endpoint is closed (401) rather than open in this state, so the warning
+    explains how to enable access instead of claiming the account is exposed.
+    """
     return (
-        f"WARNING: GARMIN_MCP_HOST={host} accepts connections from other machines "
-        f"and no HTTP authentication is configured: anyone who can reach port {port} "
-        "has full read/write access to the Garmin account. Add a user with "
+        f"WARNING: GARMIN_MCP_HOST={host} is listening beyond loopback with no "
+        "HTTP authentication configured yet: every MCP request to port "
+        f"{port} returns 401 until a user is added with "
         "'garmin-mcp user add <name>' (stored under GARMIN_MCP_DATA_DIR, default "
-        "~/.garmin-mcp), or set the legacy GARMIN_MCP_HTTP_TOKEN, or front the "
-        "server with an authenticating proxy."
+        "~/.garmin-mcp), or the legacy GARMIN_MCP_HTTP_TOKEN is set. "
+        "A reverse proxy with its own authentication can also front the server."
     )

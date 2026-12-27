@@ -108,17 +108,73 @@ def test_probes_stay_open_when_auth_is_configured(http_env, transport):
     assert ready.status_code in (200, 503)
 
 
-def test_without_auth_the_endpoint_stays_open(http_env):
+def test_without_users_or_token_the_endpoint_is_closed(http_env):
     app = _run_main_and_build(http_env, "streamable-http")
 
     with TestClient(app) as client:
-        response = client.post("/mcp", json={})
+        anonymous = client.post("/mcp", json={})
+        bogus = client.post(
+            "/mcp", json={}, headers={"Authorization": "Bearer nope"}
+        )
         probe = client.get("/healthz")
         ready = client.get("/readyz")
 
-    assert response.status_code != 401
+    assert anonymous.status_code == 401
+    assert anonymous.headers["WWW-Authenticate"].startswith("Bearer")
+    assert bogus.status_code == 401
     assert probe.status_code == 200
     assert ready.status_code in (200, 503)
+
+
+@pytest.mark.parametrize("transport", ["streamable-http", "sse"])
+def test_first_user_added_after_closed_start_enables_auth(http_env, transport):
+    app = _run_main_and_build(http_env, transport)
+
+    with TestClient(app) as client:
+        if transport == "streamable-http":
+            while_closed = client.post("/mcp", json={})
+            alice_key = users.add_user("alice")
+            anonymous = client.post("/mcp", json={})
+            wrong = client.post(
+                "/mcp", json={}, headers={"Authorization": "Bearer nope"}
+            )
+            good = client.post(
+                "/mcp", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+            )
+        else:
+            while_closed = client.post("/messages/", json={})
+            alice_key = users.add_user("alice")
+            anonymous = client.get("/sse")
+            wrong = client.get("/sse", headers={"Authorization": "Bearer nope"})
+            good = client.post(
+                "/messages/",
+                json={},
+                headers={"Authorization": f"Bearer {alice_key}"},
+            )
+
+    assert while_closed.status_code == 401
+    assert anonymous.status_code == 401
+    assert wrong.status_code == 401
+    assert good.status_code != 401
+
+
+def test_removing_last_user_keeps_auth_enforced(http_env):
+    app = _run_main_and_build(http_env, "streamable-http")
+    alice_key = users.add_user("alice")
+
+    with TestClient(app) as client:
+        with_user = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+        )
+        users.remove_user("alice")
+        anonymous = client.post("/mcp", json={})
+        stale_key = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+        )
+
+    assert with_user.status_code != 401
+    assert anonymous.status_code == 401
+    assert stale_key.status_code == 401
 
 
 def test_bearer_scheme_is_case_insensitive_and_token_is_not(http_env):
@@ -418,6 +474,19 @@ class TestGarminTokenVerifier:
     async def test_no_users_no_legacy_token_rejects_everything(self, http_env):
         verifier = http_auth.GarminTokenVerifier()
         assert await verifier.verify_token(TOKEN) is None
+
+    async def test_hot_added_first_user_is_accepted_by_existing_verifier(
+        self, http_env
+    ):
+        verifier = http_auth.GarminTokenVerifier()
+        assert await verifier.verify_token(TOKEN) is None
+
+        alice_key = users.add_user("alice")
+        alice = await verifier.verify_token(alice_key)
+        assert alice is not None and alice.subject == "alice"
+
+        users.remove_user("alice")
+        assert await verifier.verify_token(alice_key) is None
 
 
 class TestAuthHelpers:

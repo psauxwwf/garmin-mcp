@@ -943,7 +943,10 @@ def main():
 
     # Create the MCP app, wrapped so the env-var filter can drop tools.
     # MCP v2 receives HTTP transport options at run time, not construction.
-    if http_auth_enabled and http_store is not None:
+    # HTTP transports always get a token verifier so they start closed (401)
+    # until a user or GARMIN_MCP_HTTP_TOKEN is configured, and a hot-added
+    # first user is accepted without a restart.
+    if transport != "stdio" and http_store is not None:
         fastmcp = MCPServer(
             "Garmin Connect v1.0",
             auth=http_auth.build_auth_settings(http_host, http_port),

@@ -29,7 +29,14 @@ ACCOUNTS = {
 }
 
 
-def _start_server(monkeypatch, tmp_path, *, stateless):
+def _start_server(
+    monkeypatch,
+    tmp_path,
+    *,
+    stateless,
+    users_to_add=("alice", "bob"),
+    legacy_token=LEGACY_TOKEN,
+):
     """Build the multi-user HTTP app through main() with mocked Garmin clients."""
     for name in (
         "GARMIN_MCP_HTTP_TOKEN",
@@ -52,14 +59,19 @@ def _start_server(monkeypatch, tmp_path, *, stateless):
         monkeypatch.delenv(name, raising=False)
 
     monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
-    alice_key = users.add_user("alice", is_cn=False)
-    bob_key = users.add_user("bob", is_cn=True)
+    keys = {
+        name: users.add_user(name, is_cn=(name == "bob"))
+        for name in users_to_add
+    }
+    alice_key = keys.get("alice")
+    bob_key = keys.get("bob")
 
     monkeypatch.setenv("GARMIN_MCP_TRANSPORT", "streamable-http")
     monkeypatch.setenv("GARMIN_MCP_HOST", "127.0.0.1")
     monkeypatch.setenv("GARMIN_MCP_PORT", "8765")
     monkeypatch.setenv("GARMIN_MCP_STATELESS_HTTP", "true" if stateless else "false")
-    monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", LEGACY_TOKEN)
+    if legacy_token is not None:
+        monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", legacy_token)
     # Keep the app small and fast: only the tool used by these tests registers.
     monkeypatch.setenv("GARMIN_ENABLED_TOOLS", "get_full_name")
 
@@ -99,7 +111,8 @@ def _start_server(monkeypatch, tmp_path, *, stateless):
     garmin_mcp.main()
 
     assert "app" in built, "main() did not reach app.run()"
-    init_api.assert_not_called()
+    if users_to_add:
+        init_api.assert_not_called()
     assert built["run_kwargs"] == {
         "transport": "streamable-http",
         "host": "127.0.0.1",
@@ -111,6 +124,7 @@ def _start_server(monkeypatch, tmp_path, *, stateless):
         "app": built["app"],
         "alice_key": alice_key,
         "bob_key": bob_key,
+        "keys": keys,
         "instances": instances,
     }
 
@@ -253,3 +267,45 @@ async def test_key_rotation_and_user_removal_hot_reload_over_http(
     assert instances[0].login_calls == [users.user_token_path("alice")]
     assert instances[1].login_calls == [users.user_token_path("bob")]
     assert user_clients.get_current_subject() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stateless", [True, False])
+async def test_first_user_added_after_closed_start_enables_auth_and_routes(
+    monkeypatch, tmp_path, stateless
+):
+    server = _start_server(
+        monkeypatch,
+        tmp_path,
+        stateless=stateless,
+        users_to_add=(),
+        legacy_token=None,
+    )
+    app = server["app"]
+
+    async with app.router.lifespan_context(app):
+        async with _raw_client(app) as http:
+            while_closed = await http.post("/mcp", json={})
+        assert while_closed.status_code == 401
+
+        alice_key = users.add_user("alice", is_cn=False)
+        async with _raw_client(app) as http:
+            anonymous = await http.post("/mcp", json={})
+            wrong = await http.post(
+                "/mcp", json={}, headers={"Authorization": "Bearer nope"}
+            )
+            ready = await http.get("/readyz")
+        assert anonymous.status_code == 401
+        assert wrong.status_code == 401
+        assert ready.json() == {
+            "status": "ready",
+            "mode": "multi-user",
+            "users": 1,
+        }
+
+        assert await _call_full_name(app, alice_key) == "Alice Smith"
+
+    instances = server["instances"]
+    assert [(client.username, client.is_cn) for client in instances] == [
+        ("alice", False)
+    ]
