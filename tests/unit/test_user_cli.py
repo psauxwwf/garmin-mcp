@@ -200,7 +200,7 @@ class TestPerUserAuth:
             auth_cli.main(["alice", "--verify"])
 
         assert exc_info.value.code == 0
-        verify.assert_called_once_with(token_path, True)
+        verify.assert_called_once_with(token_path, True, username="alice")
         assert "User: alice" in capsys.readouterr().out
 
     def test_verify_stored_false_ignores_env_is_cn(self, data_dir, monkeypatch):
@@ -213,7 +213,7 @@ class TestPerUserAuth:
         with pytest.raises(SystemExit):
             auth_cli.main(["bob", "--verify"])
 
-        verify.assert_called_once_with(token_path, False)
+        verify.assert_called_once_with(token_path, False, username="bob")
 
     def test_verify_is_cn_flag_overrides_stored_region(self, data_dir, monkeypatch):
         users.add_user("bob", is_cn=False)
@@ -224,7 +224,7 @@ class TestPerUserAuth:
         with pytest.raises(SystemExit):
             auth_cli.main(["bob", "--is-cn", "--verify"])
 
-        verify.assert_called_once_with(token_path, True)
+        verify.assert_called_once_with(token_path, True, username="bob")
 
     def test_diagnose_uses_user_path_and_stored_is_cn(self, alice, monkeypatch, capsys):
         token_path, _ = alice
@@ -235,7 +235,63 @@ class TestPerUserAuth:
             auth_cli.main(["alice", "--diagnose"])
 
         assert exc_info.value.code == 0
-        diagnose.assert_called_once_with(token_path, True)
+        diagnose.assert_called_once_with(
+            token_path,
+            True,
+            base64_path=os.path.join(token_path, "garmin_tokens_base64"),
+            username="alice",
+        )
+
+    def test_diagnose_prints_per_user_base64_path_and_user_hints(
+        self, alice, monkeypatch, capsys
+    ):
+        token_path, _ = alice
+        legacy_b64 = os.path.join(token_path + "-legacy", "b64")
+        monkeypatch.setenv("GARMINTOKENS_BASE64", legacy_b64)
+        token_file = os.path.join(token_path, "garmin_tokens.json")
+        with open(token_file, "w", encoding="utf-8") as fh:
+            fh.write('{"di_token": "a", "di_refresh_token": "b"}')
+        validate = Mock(return_value=(True, ""))
+        monkeypatch.setattr(auth_cli, "validate_tokens", validate)
+
+        with pytest.raises(SystemExit) as exc_info:
+            auth_cli.main(["alice", "--diagnose"])
+
+        assert exc_info.value.code == 0
+        out = capsys.readouterr().out
+        expected_b64 = os.path.join(token_path, "garmin_tokens_base64")
+        assert f"Base64 copy          : {expected_b64}" in out
+        assert legacy_b64 not in out
+        assert "garmin-mcp-auth" not in out
+
+    def test_verify_user_missing_tokens_uses_named_auth_hint(
+        self, alice, monkeypatch, capsys
+    ):
+        token_path, _ = alice
+        monkeypatch.setattr(
+            auth_cli,
+            "validate_tokens",
+            Mock(return_value=(False, "Tokens expired or invalid")),
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            auth_cli.main(["alice", "--verify"])
+
+        assert exc_info.value.code == 1
+        out = capsys.readouterr().out
+        assert "Run 'garmin-mcp auth alice --force-reauth'" in out
+        assert "garmin-mcp-auth" not in out
+
+    def test_diagnose_user_missing_tokens_uses_named_auth_hint(
+        self, alice, monkeypatch, capsys
+    ):
+        token_path, _ = alice
+        with pytest.raises(SystemExit) as exc_info:
+            auth_cli.main(["alice", "--diagnose"])
+
+        assert exc_info.value.code == 1
+        out = capsys.readouterr().out
+        assert "garmin-mcp auth alice" in out
+        assert "garmin-mcp-auth" not in out
 
     @pytest.mark.parametrize("extra", [[], ["--force-reauth"]])
     def test_authenticate_uses_per_user_paths_and_stored_is_cn(

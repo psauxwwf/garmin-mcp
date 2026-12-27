@@ -300,12 +300,20 @@ def authenticate(
         return False
 
 
-def verify_tokens(token_path: str, is_cn: bool = False) -> bool:
+def _auth_command(username: str | None) -> str:
+    """Return the auth command to suggest for a user (or the legacy CLI)."""
+    return f"garmin-mcp auth {username}" if username else "garmin-mcp-auth"
+
+
+def verify_tokens(
+    token_path: str, is_cn: bool = False, username: str | None = None
+) -> bool:
     """Verify existing tokens are valid.
 
     Args:
         token_path: Path to token directory
         is_cn: Use Garmin Connect China (garmin.cn) instead of international
+        username: Registered multi-user name for user-aware hints
 
     Returns:
         bool: True if tokens are valid, False otherwise
@@ -313,10 +321,11 @@ def verify_tokens(token_path: str, is_cn: bool = False) -> bool:
     print(f"\nVerifying tokens in '{token_path}'...")
 
     info = get_token_info(token_path, is_cn=is_cn)
+    command = _auth_command(username)
 
     if not info["exists"]:
         print(f"✗ Tokens not found at: {info['expanded_path']}")
-        print("\nRun 'garmin-mcp-auth' without --verify to authenticate.")
+        print(f"\nRun '{command}' without --verify to authenticate.")
         return False
 
     if info["valid"]:
@@ -326,11 +335,17 @@ def verify_tokens(token_path: str, is_cn: bool = False) -> bool:
         return True
     else:
         print(f"✗ Tokens are invalid: {info['error']}")
-        print("\nRun 'garmin-mcp-auth --force-reauth' to re-authenticate.")
+        print(f"\nRun '{command} --force-reauth' to re-authenticate.")
         return False
 
 
-def diagnose_tokens(token_path: str | None, is_cn: bool) -> bool:
+def diagnose_tokens(
+    token_path: str | None,
+    is_cn: bool,
+    *,
+    base64_path: str | None = None,
+    username: str | None = None,
+) -> bool:
     """Print where tokens are looked up, what is on disk, and whether they work.
 
     For "garmin-mcp-auth succeeded but the server still cannot log in": the
@@ -338,13 +353,20 @@ def diagnose_tokens(token_path: str | None, is_cn: bool) -> bool:
     GARMINTOKENS (or HOME) than the shell that ran garmin-mcp-auth, so the
     two resolve to different directories.
 
+    In named-user mode ``base64_path`` is the per-user export location rather
+    than the legacy global GARMINTOKENS_BASE64 path, and hints name
+    ``garmin-mcp auth <name>``.
+
     Returns:
         bool: True when a token file is present and authenticates.
     """
     info = inspect_token_store(token_path)
-    base64_path = get_token_base64_path()
+    base64_path = base64_path or get_token_base64_path()
+    command = _auth_command(username)
 
     print("\nToken diagnostics")
+    if username:
+        print(f"  User                 : {username}")
     print(f"  GARMINTOKENS         : {os.getenv('GARMINTOKENS') or '(not set)'}")
     print(f"  --token-path         : {token_path or '(not given)'}")
     print(f"  Token directory      : {info['path']}")
@@ -371,32 +393,49 @@ def diagnose_tokens(token_path: str | None, is_cn: bool) -> bool:
         "garminconnect tools, the server does not read it)"
     )
     region = "garmin.cn" if is_cn else "garmin.com"
-    print(
-        f"  Region               : {region} (GARMIN_IS_CN={os.getenv('GARMIN_IS_CN') or '(not set)'})"
-    )
+    if username:
+        print(f"  Region               : {region} (stored for user '{username}')")
+    else:
+        print(
+            f"  Region               : {region} (GARMIN_IS_CN={os.getenv('GARMIN_IS_CN') or '(not set)'})"
+        )
     print(
         f"  The MCP server loads tokens only from {TOKEN_FILE_NAME} in the directory above."
     )
 
     if not info["has_token_file"] or info["token_file_error"]:
         print("\n✗ The server cannot load tokens from this directory.")
-        print(
-            "  Run 'garmin-mcp-auth' (or --force-reauth), then start the server with the same"
-        )
-        print("  GARMINTOKENS, or none, so both resolve to the directory above.")
+        if username:
+            print(
+                f"  Run '{command}' (or '{command} --force-reauth'), then make sure "
+                "the server uses the same GARMIN_MCP_DATA_DIR as this shell."
+            )
+        else:
+            print(
+                "  Run 'garmin-mcp-auth' (or --force-reauth), then start the server with the same"
+            )
+            print("  GARMINTOKENS, or none, so both resolve to the directory above.")
         return False
 
     print("\nChecking the tokens against Garmin Connect...")
     is_valid, error_msg = validate_tokens(info["path"], is_cn=is_cn)
     if is_valid:
-        print("✓ Tokens authenticate. If the server still fails, it is started with a")
-        print(
-            "  different GARMINTOKENS or HOME than this shell; compare with the path above."
-        )
+        if username:
+            print("✓ Tokens authenticate. If the server still fails, it uses a")
+            print(
+                "  different GARMIN_MCP_DATA_DIR than this shell; compare with the path above."
+            )
+        else:
+            print(
+                "✓ Tokens authenticate. If the server still fails, it is started with a"
+            )
+            print(
+                "  different GARMINTOKENS or HOME than this shell; compare with the path above."
+            )
         return True
 
     print(f"✗ Tokens are present but do not authenticate: {error_msg}")
-    print("  Run 'garmin-mcp-auth --force-reauth'.")
+    print(f"  Run '{command} --force-reauth'.")
     return False
 
 
@@ -539,14 +578,23 @@ Examples:
 
     # Diagnose mode: explain what the server will find at the token path
     if args.diagnose:
-        success = diagnose_tokens(
-            token_path if user_name is not None else args.token_path, is_cn
-        )
+        if user_name is not None:
+            success = diagnose_tokens(
+                token_path,
+                is_cn,
+                base64_path=token_base64_path,
+                username=user_name,
+            )
+        else:
+            success = diagnose_tokens(args.token_path, is_cn)
         sys.exit(0 if success else 1)
 
     # Verify mode
     if args.verify:
-        success = verify_tokens(token_path, is_cn)
+        if user_name is not None:
+            success = verify_tokens(token_path, is_cn, username=user_name)
+        else:
+            success = verify_tokens(token_path, is_cn)
         sys.exit(0 if success else 1)
 
     # Authenticate mode
