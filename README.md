@@ -819,6 +819,11 @@ curl -i -H "Authorization: Bearer $GARMIN_KEY" https://host/mcp
   `GARMIN_MCP_HTTP_TOKEN` and env-account flows are not used for them. With no
   users configured, legacy single-user HTTP mode remains. stdio stays
   single-user via env vars or saved tokens as before.
+- Adding/rotating/removing users and keys takes effect without a restart in an
+  auth-enabled server. If the server was started fully open (no users and no
+  `GARMIN_MCP_HTTP_TOKEN`), restart it after adding the first user so bearer
+  auth is enabled. If it was started with `GARMIN_MCP_HTTP_TOKEN`, newly added
+  users are picked up without a restart.
 - `/healthz` and `/readyz` stay open for probes; see
   [Transport](#transport) for the multi-user `/readyz` response.
 - Serve the endpoint over HTTPS (reverse proxy such as nginx, Traefik, or
