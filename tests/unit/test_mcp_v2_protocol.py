@@ -38,6 +38,8 @@ def test_main_passes_transport_options_to_mcp_v2(monkeypatch, transport, tmp_pat
     monkeypatch.setenv("GARMIN_MCP_STATELESS_HTTP", "true")
     monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("GARMIN_MCP_HTTP_TOKEN", raising=False)
+    monkeypatch.delenv("GARMIN_MCP_SSL_CERTFILE", raising=False)
+    monkeypatch.delenv("GARMIN_MCP_SSL_KEYFILE", raising=False)
     monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
     monkeypatch.setattr(MCPServer, "run", lambda self, **kwargs: calls.append(kwargs))
 
@@ -49,3 +51,49 @@ def test_main_passes_transport_options_to_mcp_v2(monkeypatch, transport, tmp_pat
     if transport == "streamable-http":
         expected["stateless_http"] = True
     assert calls == [expected]
+
+
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+def test_main_serves_https_when_certificates_are_configured(
+    monkeypatch, transport, tmp_path
+):
+    calls = []
+    monkeypatch.setenv("GARMIN_MCP_TRANSPORT", transport)
+    monkeypatch.setenv("GARMIN_MCP_HOST", "127.0.0.1")
+    monkeypatch.setenv("GARMIN_MCP_PORT", "9443")
+    monkeypatch.setenv("GARMIN_MCP_STATELESS_HTTP", "true")
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("GARMIN_MCP_SSL_CERTFILE", "/certs/fullchain.pem")
+    monkeypatch.setenv("GARMIN_MCP_SSL_KEYFILE", "/certs/privkey.pem")
+    monkeypatch.delenv("GARMIN_MCP_HTTP_TOKEN", raising=False)
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    monkeypatch.setattr(
+        MCPServer, "run", lambda self, **kwargs: pytest.fail("plain run() called")
+    )
+
+    def capture_tls(app, transport_, host, port, stateless, cert, key):
+        calls.append(
+            {
+                "transport": transport_,
+                "host": host,
+                "port": port,
+                "stateless_http": stateless,
+                "cert": cert,
+                "key": key,
+            }
+        )
+
+    monkeypatch.setattr(garmin_mcp, "_run_http_tls", capture_tls)
+
+    garmin_mcp.main()
+
+    assert calls == [
+        {
+            "transport": transport,
+            "host": "127.0.0.1",
+            "port": 9443,
+            "stateless_http": True,
+            "cert": "/certs/fullchain.pem",
+            "key": "/certs/privkey.pem",
+        }
+    ]

@@ -6,8 +6,18 @@
 # then:
 #   docker compose up -d --build
 #
-# The service serves HTTP transport on port 8000. Put an HTTPS reverse proxy
-# (nginx/Traefik/Caddy) in front of it before exposing API keys remotely.
+# The service serves HTTPS directly on port 8000 inside the container (mapped
+# to host port 443 by default). Certificates are read from /certs, mounted
+# read-only from ./store/certs:
+#   ./store/certs/fullchain.pem -> /certs/fullchain.pem
+#   ./store/certs/privkey.pem  -> /certs/privkey.pem
+#
+# Issue a certificate on the host and copy/reload it automatically on renewal
+# (certbot.timer renews it; run from the repo root, adjust the domain/email):
+#   sudo certbot certonly --standalone -d garmin.example.com \
+#     --agree-tos --email admin@example.com \
+#     --deploy-hook "install -D -o 1000 -g 1000 -m 0644 /etc/letsencrypt/live/garmin.example.com/fullchain.pem $PWD/store/certs/fullchain.pem && install -D -o 1000 -g 1000 -m 0600 /etc/letsencrypt/live/garmin.example.com/privkey.pem $PWD/store/certs/privkey.pem && docker compose -f $PWD/docker-compose.yaml restart garmin-mcp || true"
+# After renewal, certbot's deploy hook copies the files and restarts the container.
 services:
   garmin-mcp:
     image: ghcr.io/psauxwwf/garmin-mcp:latest
@@ -31,17 +41,22 @@ services:
       # is recommended for long-lived remote deployments.
       GARMIN_MCP_STATELESS_HTTP: "${GARMIN_MCP_STATELESS_HTTP:-true}"
       GARMIN_TZ: "${GARMIN_TZ:-UTC}"
+      # TLS certificate paths inside the container (mounted from ./store/certs).
+      GARMIN_MCP_SSL_CERTFILE: "${GARMIN_MCP_SSL_CERTFILE:-/certs/fullchain.pem}"
+      GARMIN_MCP_SSL_KEYFILE: "${GARMIN_MCP_SSL_KEYFILE:-/certs/privkey.pem}"
 
     volumes:
       # Multi-user data dir (users.json + per-user tokens and FIT configs).
       # Host directory is owned by the host user; match uid/gid with
       # GARMIN_UID/GARMIN_GID if they differ from 1000 (see `user:` below).
       - ./store/garmin-mcp-data:/data
+      # Certbot certificate (fullchain.pem) and private key (privkey.pem).
+      - ./store/certs:/certs:ro
 
-    # Publish the HTTP MCP endpoint. Default listens on 0.0.0.0; set
+    # Publish the HTTPS MCP endpoint. Default listens on 0.0.0.0:443; set
     # GARMIN_MCP_BIND_ADDR=127.0.0.1 to keep it behind a local reverse proxy.
     ports:
-      - "${GARMIN_MCP_BIND_ADDR:-0.0.0.0}:${GARMIN_MCP_HOST_PORT:-8000}:8000/tcp"
+      - "${GARMIN_MCP_BIND_ADDR:-0.0.0.0}:${GARMIN_MCP_HOST_PORT:-443}:8000/tcp"
 
     networks:
       zver:
@@ -55,7 +70,9 @@ services:
     tty: true
 
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      # Local TLS probe: -k because the URL uses 127.0.0.1 while the cert is
+      # issued for the public domain.
+      test: ["CMD", "curl", "-fsSk", "https://127.0.0.1:8000/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3

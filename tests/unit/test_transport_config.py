@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from garmin_mcp import (
     _parse_transport_config,
+    _resolve_ssl_config,
     _resolve_stateless_http,
     _VALID_TRANSPORTS,
 )
@@ -59,6 +60,40 @@ class TestParseTransportConfig:
         with patch.dict(os.environ, {"GARMIN_MCP_PORT": "not-a-number"}):
             with pytest.raises(ValueError):
                 _parse_transport_config()
+
+
+class TestResolveSslConfig:
+    """Tests for _resolve_ssl_config."""
+
+    def test_default_is_plain_http(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GARMIN_MCP_SSL_CERTFILE", None)
+            os.environ.pop("GARMIN_MCP_SSL_KEYFILE", None)
+            assert _resolve_ssl_config() == (None, None)
+
+    def test_cert_and_key_are_read(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GARMIN_MCP_SSL_CERTFILE": " /certs/fullchain.pem ",
+                "GARMIN_MCP_SSL_KEYFILE": " /certs/privkey.pem ",
+            },
+        ):
+            assert _resolve_ssl_config() == (
+                "/certs/fullchain.pem",
+                "/certs/privkey.pem",
+            )
+
+    @pytest.mark.parametrize(
+        "env_name", ["GARMIN_MCP_SSL_CERTFILE", "GARMIN_MCP_SSL_KEYFILE"]
+    )
+    def test_only_one_path_raises(self, env_name):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GARMIN_MCP_SSL_CERTFILE", None)
+            os.environ.pop("GARMIN_MCP_SSL_KEYFILE", None)
+            os.environ[env_name] = "/certs/file.pem"
+            with pytest.raises(ValueError, match="both GARMIN_MCP_SSL_CERTFILE"):
+                _resolve_ssl_config()
 
 
 class TestResolveStatelessHttp:

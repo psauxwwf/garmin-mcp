@@ -708,6 +708,7 @@ By default the server communicates over **stdio**, which is what Claude Desktop,
 - `GARMIN_MCP_HOST`: bind address for HTTP transports (default `127.0.0.1`; set to `0.0.0.0` only with multi-user users configured, together with `GARMIN_MCP_HTTP_TOKEN`, or behind an authenticating reverse proxy)
 - `GARMIN_MCP_PORT`: bind port for HTTP transports (default `8000`)
 - `GARMIN_MCP_HTTP_TOKEN`: shared secret for legacy single-user HTTP transports. When set and no multi-user users are configured, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint) and [Multi-user HTTP server](#multi-user-http-server).
+- `GARMIN_MCP_SSL_CERTFILE` / `GARMIN_MCP_SSL_KEYFILE`: paths to a PEM certificate chain and private key; set both to serve HTTP transports directly over HTTPS (via uvicorn), or neither for plain HTTP. See [TLS Certificates with Certbot](#tls-certificates-with-certbot).
 - `GARMIN_MCP_STATELESS_HTTP`: set to `true` to run `streamable-http` without sessions (default `false`). The MCP SDK drops a stateful session after 30 minutes idle, so the first call after an idle gap gets `404 Session not found`; some clients (including claude.ai custom connectors) report that as a failed tool call rather than re-initializing and retrying. Stateless mode has no sessions to expire. No tool in this server depends on session state, so nothing is lost. Recommended for long-lived remote deployments.
 - `GARMIN_MCP_CALL_TIMEOUT`: per-request timeout in seconds for calls to Garmin (default `90`). Garmin's API occasionally stalls a single request indefinitely; without this bound the call hangs until the MCP client's own timeout fires and reports the whole server as unresponsive. On timeout the tool returns a clear, retry-able error instead. Set to `0` to disable the bound.
 
@@ -717,7 +718,7 @@ GARMIN_MCP_TRANSPORT=streamable-http garmin-mcp
 
 When an HTTP transport is selected:
 
-- MCP clients connect to the **`/mcp`** path (e.g. `http://localhost:8000/mcp`).
+- MCP clients connect to the **`/mcp`** path (e.g. `http://localhost:8000/mcp`, or `https://garmin.example.com/mcp` when TLS is configured).
 - **`GET /healthz`** returns `ok` as soon as the server is up — use it as a **liveness** probe.
 - **`GET /readyz`** reports readiness. In single-user mode it reports whether Garmin login has finished: `200 {"status": "ready"}` once login succeeded, `503` with `{"status": "pending"}` while login is still running, or `{"status": "failed"}` if it failed (re-run `garmin-mcp-auth` and restart). In multi-user mode it returns `200 {"status": "ready", "mode": "multi-user", "users": N}` once the users config is loaded; per-user token errors appear on that user's tool calls.
 
@@ -1048,7 +1049,33 @@ The image runs the prebuilt Nuitka executable (`dist/garmin-mcp`) on
 `debian:13-slim` as an unprivileged `garmin` user (uid/gid 1000). Build the
 binary once before building the image. The container always uses the multi-user
 HTTP layout: credentials are stored per user in `GARMIN_MCP_DATA_DIR` (`/data`)
-and every request authenticates with a per-user API key.
+and every request authenticates with a per-user API key. It serves HTTPS
+directly using certificates mounted from `./store/certs` at `/certs`.
+
+#### TLS Certificates with Certbot
+
+On the server, point DNS for the domain (e.g. `garmin.example.com`) at the host
+and make sure port 80 is free for the ACME HTTP-01 challenge. Install certbot
+and issue the certificate from the repository root:
+
+```bash
+sudo apt-get install -y certbot
+sudo certbot certonly --standalone -d garmin.example.com \
+  --agree-tos --email admin@example.com \
+  --deploy-hook "install -D -o 1000 -g 1000 -m 0644 /etc/letsencrypt/live/garmin.example.com/fullchain.pem $PWD/store/certs/fullchain.pem && install -D -o 1000 -g 1000 -m 0600 /etc/letsencrypt/live/garmin.example.com/privkey.pem $PWD/store/certs/privkey.pem && docker compose -f $PWD/docker-compose.yaml restart garmin-mcp || true"
+```
+
+Certbot's systemd timer (`certbot.timer`) renews the certificate automatically.
+The `--deploy-hook` is saved in the certificate's renewal config: on every
+renewal it copies `fullchain.pem` and `privkey.pem` from
+`/etc/letsencrypt/live/garmin.example.com/` into `./store/certs/` with
+ownership/modes readable by the container's uid/gid 1000, then restarts
+`garmin-mcp` so it loads the new certificate. Check renewal and the timer with:
+
+```bash
+systemctl list-timers certbot.timer
+sudo certbot renew --dry-run
+```
 
 #### Quick Start with Docker Compose (Recommended)
 
@@ -1058,7 +1085,9 @@ and every request authenticates with a per-user API key.
 task build
 ```
 
-2. Create a user and authenticate it with Garmin Connect (including MFA if
+2. Issue the TLS certificate (see [TLS Certificates with Certbot](#tls-certificates-with-certbot)); this fills `./store/certs/`.
+
+3. Create a user and authenticate it with Garmin Connect (including MFA if
    enabled). Save the API key printed by the first command:
 
 ```bash
@@ -1066,20 +1095,22 @@ docker compose run --rm garmin-mcp user add alice
 docker compose run --rm garmin-mcp auth alice
 ```
 
-3. Build and start the container (HTTP transport on port 8000):
+4. Build and start the container (HTTPS on port 443, mapped to container port 8000):
 
 ```bash
 docker compose up -d --build
 ```
 
-4. View logs to monitor the server:
+5. View logs to monitor the server:
 
 ```bash
 docker compose logs -f garmin-mcp
 ```
 
-Compose bind-mounts `./store/garmin-mcp-data` to `/data` on the host. Clients
-connect to `http://host:8000/mcp` with `Authorization: Bearer <key>`.
+Compose bind-mounts `./store/garmin-mcp-data` to `/data` and
+`./store/certs` to `/certs` (read-only). Clients connect to
+`https://garmin.example.com/mcp` with `Authorization: Bearer <key>`. Override
+the host port with `GARMIN_MCP_HOST_PORT` (default `443`).
 
 #### Using Docker Directly
 
@@ -1097,14 +1128,17 @@ docker run --rm -it \
   -v "$PWD/store/garmin-mcp-data:/data" \
   garmin-mcp auth alice
 
-# Run the HTTP server
+# Run the HTTPS server (fullchain.pem and privkey.pem in ./store/certs)
 docker run -d --name garmin-mcp \
   -e GARMIN_MCP_TRANSPORT=streamable-http \
   -e GARMIN_MCP_HOST=0.0.0.0 \
   -e GARMIN_MCP_DATA_DIR=/data \
   -e GARMIN_MCP_STATELESS_HTTP=true \
-  -p 8000:8000 \
+  -e GARMIN_MCP_SSL_CERTFILE=/certs/fullchain.pem \
+  -e GARMIN_MCP_SSL_KEYFILE=/certs/privkey.pem \
+  -p 443:8000 \
   -v "$PWD/store/garmin-mcp-data:/data" \
+  -v "$PWD/store/certs:/certs:ro" \
   garmin-mcp
 ```
 

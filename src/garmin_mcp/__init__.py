@@ -521,6 +521,52 @@ _TRUE_VALUES = ("1", "true", "yes", "on")
 _FALSE_VALUES = ("", "0", "false", "no", "off")
 
 
+def _resolve_ssl_config() -> tuple[str | None, str | None]:
+    """Read GARMIN_MCP_SSL_CERTFILE and GARMIN_MCP_SSL_KEYFILE.
+
+    Both must be set to serve HTTPS directly, or neither to serve plain HTTP.
+    Raises ValueError when only one path is provided.
+    """
+    certfile = os.getenv("GARMIN_MCP_SSL_CERTFILE", "").strip() or None
+    keyfile = os.getenv("GARMIN_MCP_SSL_KEYFILE", "").strip() or None
+    if (certfile is None) != (keyfile is None):
+        raise ValueError(
+            "Set both GARMIN_MCP_SSL_CERTFILE and GARMIN_MCP_SSL_KEYFILE to "
+            "serve HTTPS, or neither for plain HTTP"
+        )
+    return certfile, keyfile
+
+
+def _run_http_tls(
+    app,
+    transport: str,
+    host: str,
+    port: int,
+    stateless_http: bool,
+    certfile: str,
+    keyfile: str,
+) -> None:
+    """Serve an HTTP transport directly over TLS with uvicorn.
+
+    MCPServer.run() has no SSL options, so build the ASGI app here and run
+    uvicorn with the configured certificate and private key.
+    """
+    import uvicorn
+
+    if transport == "streamable-http":
+        asgi_app = app.streamable_http_app(stateless_http=stateless_http)
+    else:
+        asgi_app = app.sse_app()
+    config = uvicorn.Config(
+        asgi_app,
+        host=host,
+        port=port,
+        ssl_certfile=certfile,
+        ssl_keyfile=keyfile,
+    )
+    anyio.run(uvicorn.Server(config).serve)
+
+
 def _resolve_stateless_http() -> bool:
     """Read GARMIN_MCP_STATELESS_HTTP. Raises ValueError on unrecognized input.
 
@@ -839,11 +885,13 @@ def main():
     #   GARMIN_MCP_HOST      - bind address for HTTP transports (default 127.0.0.1)
     #   GARMIN_MCP_PORT      - bind port for HTTP transports (default 8000)
     #   GARMIN_MCP_STATELESS_HTTP - true to run streamable-http without sessions
+    #   GARMIN_MCP_SSL_CERTFILE / GARMIN_MCP_SSL_KEYFILE - serve HTTPS directly
     try:
         profile_tools = _resolve_tool_profile()
         enabled_tools, disabled_tools = _resolve_tool_filters()
         transport, http_host, http_port = _parse_transport_config()
         stateless_http = _resolve_stateless_http()
+        ssl_certfile, ssl_keyfile = _resolve_ssl_config()
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
@@ -1045,13 +1093,24 @@ def main():
         mode = (
             " (stateless)" if stateless_http and transport == "streamable-http" else ""
         )
+        tls_mode = " (TLS)" if ssl_certfile and transport != "stdio" else ""
         print(
-            f"Serving MCP over {transport}{mode} on {http_host}:{http_port}",
+            f"Serving MCP over {transport}{mode}{tls_mode} on {http_host}:{http_port}",
             file=sys.stderr,
         )
 
     # Run the MCP server
-    if transport == "streamable-http":
+    if transport != "stdio" and ssl_certfile and ssl_keyfile:
+        _run_http_tls(
+            app,
+            transport,
+            http_host,
+            http_port,
+            stateless_http,
+            ssl_certfile,
+            ssl_keyfile,
+        )
+    elif transport == "streamable-http":
         app.run(
             transport=transport,
             host=http_host,
