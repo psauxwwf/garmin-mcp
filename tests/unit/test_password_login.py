@@ -67,7 +67,7 @@ def test_cli_password_login_ignores_garmintokens(fake_garmin, monkeypatch, tmp_p
     monkeypatch.setenv("GARMINTOKENS", alice_dir)
 
     with patch.object(auth_cli, "get_credentials", return_value=("bob@example.com", "secret")):
-        result = auth_cli.authenticate(bob_dir, str(tmp_path / "bob_base64"), force_reauth=True)
+        result = auth_cli.authenticate(bob_dir, force_reauth=True)
 
     assert result is True
     assert fake_garmin[bob_dir] == "fresh:bob@example.com"
@@ -84,7 +84,6 @@ def test_server_password_login_replaces_revoked_garmintokens(fake_garmin, monkey
         "bob@example.com",
         "secret",
         tokenstore=token_dir,
-        tokenstore_base64=str(tmp_path / "tokens_base64"),
     )
 
     assert garmin is not None
@@ -101,7 +100,6 @@ def test_server_password_login_loads_profile(fake_garmin, monkeypatch, tmp_path)
         "bob@example.com",
         "secret",
         tokenstore=token_dir,
-        tokenstore_base64=str(tmp_path / "tokens_base64"),
     )
 
     assert garmin is not None

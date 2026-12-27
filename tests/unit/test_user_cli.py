@@ -146,8 +146,6 @@ class TestUserRemove:
         token_dir = users.user_token_path("alice")
         with open(os.path.join(token_dir, "garmin_tokens.json"), "w") as fh:
             fh.write("{}")
-        with open(os.path.join(token_dir, "garmin_tokens_base64"), "w") as fh:
-            fh.write("e30=")
 
         user_cli.main(["remove", "alice"])
         out = capsys.readouterr().out
@@ -238,16 +236,11 @@ class TestPerUserAuth:
         diagnose.assert_called_once_with(
             token_path,
             True,
-            base64_path=os.path.join(token_path, "garmin_tokens_base64"),
             username="alice",
         )
 
-    def test_diagnose_prints_per_user_base64_path_and_user_hints(
-        self, alice, monkeypatch, capsys
-    ):
+    def test_diagnose_prints_user_hints(self, alice, monkeypatch, capsys):
         token_path, _ = alice
-        legacy_b64 = os.path.join(token_path + "-legacy", "b64")
-        monkeypatch.setenv("GARMINTOKENS_BASE64", legacy_b64)
         token_file = os.path.join(token_path, "garmin_tokens.json")
         with open(token_file, "w", encoding="utf-8") as fh:
             fh.write('{"di_token": "a", "di_refresh_token": "b"}')
@@ -259,9 +252,8 @@ class TestPerUserAuth:
 
         assert exc_info.value.code == 0
         out = capsys.readouterr().out
-        expected_b64 = os.path.join(token_path, "garmin_tokens_base64")
-        assert f"Base64 copy          : {expected_b64}" in out
-        assert legacy_b64 not in out
+        assert "User                 : alice" in out
+        assert "Base64" not in out
         assert "garmin-mcp-auth" not in out
 
     def test_verify_user_missing_tokens_uses_named_auth_hint(
@@ -307,7 +299,6 @@ class TestPerUserAuth:
         assert exc_info.value.code == 0
         authenticate.assert_called_once_with(
             token_path,
-            os.path.join(token_path, "garmin_tokens_base64"),
             "--force-reauth" in extra,
             True,
         )
@@ -378,3 +369,47 @@ class TestPerUserAuth:
 
         assert exc_info.value.code == 0
         verify.assert_called_once_with(str(legacy_path), True)
+
+    def test_nameless_auth_in_multi_user_data_dir_requires_username(
+        self, alice, monkeypatch, capsys
+    ):
+        authenticate = Mock(return_value=True)
+        monkeypatch.setattr(auth_cli, "authenticate", authenticate)
+
+        with pytest.raises(SystemExit) as exc_info:
+            auth_cli.main([])
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "specify a user: garmin-mcp auth <name>" in err
+        assert "configured: alice" in err
+        authenticate.assert_not_called()
+
+    def test_nameless_auth_in_empty_multi_user_data_dir_hints_user_add(
+        self, data_dir, monkeypatch, capsys
+    ):
+        authenticate = Mock(return_value=True)
+        monkeypatch.setattr(auth_cli, "authenticate", authenticate)
+
+        with pytest.raises(SystemExit) as exc_info:
+            auth_cli.main([])
+
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "garmin-mcp user add <name>" in err
+        assert "garmin-mcp auth <name>" in err
+        authenticate.assert_not_called()
+
+    def test_nameless_auth_with_explicit_legacy_token_path_still_works(
+        self, data_dir, tmp_path, monkeypatch
+    ):
+        token_path = tmp_path / "legacy_tokens"
+        authenticate = Mock(return_value=True)
+        monkeypatch.setattr(auth_cli, "authenticate", authenticate)
+
+        with pytest.raises(SystemExit) as exc_info:
+            auth_cli.main(["--token-path", str(token_path)])
+
+        assert exc_info.value.code == 0
+        authenticate.assert_called_once()
+        assert authenticate.call_args[0][0] == str(token_path)

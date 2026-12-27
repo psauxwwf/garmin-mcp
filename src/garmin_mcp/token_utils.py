@@ -80,17 +80,6 @@ def get_token_path() -> str:
     return resolve_token_path(os.getenv("GARMINTOKENS") or "~/.garminconnect")
 
 
-def get_token_base64_path() -> str:
-    """Get base64 token file path from environment or default.
-
-    Returns:
-        str: Path to base64 token file
-    """
-    return resolve_token_path(
-        os.getenv("GARMINTOKENS_BASE64") or "~/.garminconnect_base64"
-    )
-
-
 def token_exists(token_path: str = None) -> bool:
     """Check if token directory or file exists.
 
@@ -173,21 +162,17 @@ def validate_tokens(token_path: str = None, is_cn: bool = False) -> Tuple[bool, 
         sys.stderr = old_stderr
 
 
-def remove_tokens(token_path: str = None, base64_path: str = None) -> None:
+def remove_tokens(token_path: str = None) -> None:
     """Safely remove stored tokens.
 
     Args:
         token_path: Optional custom token directory path. Uses default if not provided.
-        base64_path: Optional custom base64 token file path. Uses default if not provided.
     """
     import shutil
 
     if token_path is None:
         token_path = get_token_path()
-    if base64_path is None:
-        base64_path = get_token_base64_path()
     token_path = resolve_token_path(token_path)
-    base64_path = resolve_token_path(base64_path)
 
     # Remove token directory
     expanded_token_path = Path(token_path)
@@ -196,11 +181,6 @@ def remove_tokens(token_path: str = None, base64_path: str = None) -> None:
             shutil.rmtree(expanded_token_path)
         else:
             expanded_token_path.unlink()
-
-    # Remove base64 token file
-    expanded_base64_path = Path(base64_path)
-    if expanded_base64_path.exists():
-        expanded_base64_path.unlink()
 
 
 def get_token_info(token_path: str = None, is_cn: bool = False) -> dict:

@@ -46,7 +46,6 @@ def _start_server(monkeypatch, tmp_path, *, stateless):
         "GARMIN_PASSWORD",
         "GARMIN_PASSWORD_FILE",
         "GARMINTOKENS",
-        "GARMINTOKENS_BASE64",
         "GARMIN_IS_CN",
         "GARMIN_FIT_CONFIG",
     ):

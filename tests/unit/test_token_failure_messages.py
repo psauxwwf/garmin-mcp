@@ -114,10 +114,6 @@ def test_interactive_fallback_explains_before_password_login(
     token_dir = tmp_path / "never-written"
     monkeypatch.setenv("GARMINTOKENS", str(token_dir))
     monkeypatch.setattr(garmin_mcp, "tokenstore", str(token_dir), raising=False)
-    monkeypatch.setattr(
-        garmin_mcp, "tokenstore_base64", str(tmp_path / "b64"), raising=False
-    )
-    monkeypatch.setenv("GARMINTOKENS_BASE64", str(tmp_path / "b64"))
 
     with patch("garmin_mcp.Garmin") as mock_garmin:
         mock_garmin.return_value.login.side_effect = [

@@ -794,8 +794,11 @@ garmin-mcp user remove alice        # removes the user and deletes their tokens
 The running server reloads `users.json` when it changes, so user additions,
 key rotations and removals take effect without a restart. Garmin OAuth tokens
 last about six months and refresh automatically while in use; if they expire,
-run `garmin-mcp auth alice` again. `garmin-mcp auth` without a username keeps
-the legacy single-user behavior.
+run `garmin-mcp auth alice` again. A username is required whenever
+`GARMIN_MCP_DATA_DIR` is set (including the Docker image, where it is `/data`):
+`garmin-mcp auth` without a username exits with an error instead of writing to
+the legacy `~/.garminconnect` path. Outside multi-user mode (or with an explicit
+`--token-path`) `garmin-mcp auth` keeps the legacy single-user behavior.
 
 #### Client configuration
 
@@ -1074,9 +1077,13 @@ task build
    and enable the SSL env vars/volume in `docker-compose.yaml`.
 
 3. Create a user and authenticate it with Garmin Connect (including MFA if
-   enabled). Save the API key printed by the first command:
+   enabled). The container runs as uid/gid 1000, so make sure the bind-mounted
+   host directory is writable by it. Save the API key printed by the first
+   command:
 
 ```bash
+mkdir -p store/garmin-mcp-data
+sudo chown 1000:1000 store/garmin-mcp-data
 docker compose run --rm garmin-mcp user add alice
 docker compose run --rm garmin-mcp auth alice
 ```
@@ -1107,7 +1114,9 @@ task build
 docker build -t garmin-mcp .
 
 # Create and authenticate a user with the persistent host dir
+# (the container's garmin user is uid/gid 1000)
 mkdir -p store/garmin-mcp-data
+sudo chown 1000:1000 store/garmin-mcp-data
 docker run --rm -it \
   -v "$PWD/store/garmin-mcp-data:/data" \
   garmin-mcp user add alice
@@ -1146,7 +1155,11 @@ Enter MFA code: 123456
 
 3. The OAuth tokens will be saved under
    `./store/garmin-mcp-data/users/alice/` on the host, so you won't need to
-   re-authenticate on subsequent runs.
+   re-authenticate on subsequent runs. This also works against an already
+   running container:
+   `docker exec -it garmin-mcp garmin-mcp auth alice`.
+   Always pass the username: in the container without it, `garmin-mcp auth`
+   fails with a hint instead of saving unused tokens to `/home/garmin`.
 
 4. Start (or restart) the container normally:
 
@@ -1157,9 +1170,15 @@ docker compose up -d
 #### Docker Data Directory Management
 
 All persistent data is bind-mounted from `./store/garmin-mcp-data` on the host,
-so it is easy to back up and inspect. The directory is owned by the container's
-uid/gid 1000 by default; set `GARMIN_UID`/`GARMIN_GID` if your host user
-differs.
+so it is easy to back up and inspect. The container runs as uid/gid 1000 by
+default (`GARMIN_UID`/`GARMIN_GID` override it), so the host directory must be
+created and owned by that uid/gid — a directory auto-created by Docker as
+`root:root` gives `PermissionError: [Errno 13] Permission denied: '/data/users'`.
+
+```bash
+mkdir -p store/garmin-mcp-data
+sudo chown 1000:1000 store/garmin-mcp-data
+```
 
 ```bash
 # users.json (API-key hashes) and users/<name>/garmin_tokens.json
@@ -1364,8 +1383,8 @@ to different directories. Compare them with:
 garmin-mcp auth --diagnose
 ```
 
-The `~/.garminconnect_base64` file that `garmin-mcp auth` also writes is a copy
-for other garminconnect-based tools; the server does not read it.
+Only the token directory is stored: `garmin-mcp` no longer writes a separate
+`~/.garminconnect_base64` copy, and `GARMINTOKENS_BASE64` is no longer used.
 
 ## Testing
 

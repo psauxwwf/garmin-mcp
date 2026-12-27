@@ -8,7 +8,6 @@ import argparse
 import os
 import sys
 import getpass
-import base64
 
 import requests
 from garminconnect import (
@@ -23,7 +22,6 @@ from garmin_mcp.token_utils import (
     TOKEN_FILE_NAME,
     inspect_token_store,
     get_token_path,
-    get_token_base64_path,
     token_exists,
     validate_tokens,
     get_token_info,
@@ -100,7 +98,6 @@ def _verify_saved_tokens(token_path: str, is_cn: bool = False) -> tuple[bool, st
 
 def authenticate(
     token_path: str,
-    token_base64_path: str,
     force_reauth: bool = False,
     is_cn: bool = False,
 ) -> bool:
@@ -108,7 +105,6 @@ def authenticate(
 
     Args:
         token_path: Path to save token directory
-        token_base64_path: Path to save base64 token file
         force_reauth: Force re-authentication even if tokens exist
         is_cn: Use Garmin Connect China (garmin.cn) instead of international
 
@@ -118,7 +114,6 @@ def authenticate(
     import io
 
     token_path = resolve_token_path(token_path)
-    token_base64_path = resolve_token_path(token_base64_path)
 
     # Check if tokens already exist and are valid
     if not force_reauth and token_exists(token_path):
@@ -174,26 +169,6 @@ def authenticate(
         garmin.client.dump(token_path)
         _secure_token_dir(token_path)
         print(f"\n✓ OAuth tokens saved to: {token_path}")
-
-        # The directory is the login source. An optional base64 export failure
-        # must not skip verification or invalidate the saved directory tokens.
-        try:
-            token_json_path = os.path.join(token_path, "garmin_tokens.json")
-            with open(token_json_path, "r") as f:
-                token_data = f.read()
-            token_base64 = base64.b64encode(token_data.encode()).decode()
-            with open(token_base64_path, "w") as token_file:
-                # A permission failure must occur before secrets are written.
-                os.chmod(token_base64_path, 0o600)
-                token_file.write(token_base64)
-        except OSError as e:
-            print(
-                f"WARNING: OAuth tokens were saved to '{token_path}', but the optional "
-                f"base64 export to '{token_base64_path}' failed: {e}",
-                file=sys.stderr,
-            )
-        else:
-            print(f"✓ OAuth tokens (base64) saved to: {token_base64_path}")
 
         # Verify tokens work with an independent token-based login. The login
         # above runs with return_on_mfa=True, which skips profile loading, so a
@@ -343,7 +318,6 @@ def diagnose_tokens(
     token_path: str | None,
     is_cn: bool,
     *,
-    base64_path: str | None = None,
     username: str | None = None,
 ) -> bool:
     """Print where tokens are looked up, what is on disk, and whether they work.
@@ -353,15 +327,12 @@ def diagnose_tokens(
     GARMINTOKENS (or HOME) than the shell that ran garmin-mcp-auth, so the
     two resolve to different directories.
 
-    In named-user mode ``base64_path`` is the per-user export location rather
-    than the legacy global GARMINTOKENS_BASE64 path, and hints name
-    ``garmin-mcp auth <name>``.
+    In named-user mode hints name ``garmin-mcp auth <name>``.
 
     Returns:
         bool: True when a token file is present and authenticates.
     """
     info = inspect_token_store(token_path)
-    base64_path = base64_path or get_token_base64_path()
     command = _auth_command(username)
 
     print("\nToken diagnostics")
@@ -387,11 +358,6 @@ def diagnose_tokens(
     others = [name for name in info["files"] if name != TOKEN_FILE_NAME]
     if others:
         print(f"  Other files          : {', '.join(others)}")
-    base64_state = "present" if os.path.exists(base64_path) else "missing"
-    print(
-        f"  Base64 copy          : {base64_path} ({base64_state}; written for other "
-        "garminconnect tools, the server does not read it)"
-    )
     region = "garmin.cn" if is_cn else "garmin.com"
     if username:
         print(f"  Region               : {region} (stored for user '{username}')")
@@ -525,6 +491,42 @@ Examples:
     if args.user is not None and args.token_path is not None:
         parser.error("--token-path cannot be combined with a username")
 
+    # With a multi-user data dir (the Docker image always sets
+    # GARMIN_MCP_DATA_DIR=/data), a nameless `auth` would silently write legacy
+    # tokens to ~/.garminconnect, which the multi-user HTTP server never reads.
+    # Require a username unless the caller explicitly targets a legacy path.
+    if (
+        args.user is None
+        and args.token_path is None
+        and os.getenv("GARMIN_MCP_DATA_DIR")
+        and not os.getenv("GARMINTOKENS")
+    ):
+        try:
+            configured = users.list_users()
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        data_dir = users.get_data_dir()
+        if configured:
+            print(
+                f"Error: multi-user mode uses GARMIN_MCP_DATA_DIR='{data_dir}'; "
+                "specify a user: garmin-mcp auth <name> "
+                f"(configured: {', '.join(configured)}).",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"Error: multi-user mode uses GARMIN_MCP_DATA_DIR='{data_dir}' "
+                "and no users are configured. Create one with "
+                "'garmin-mcp user add <name>', then run 'garmin-mcp auth <name>'.",
+                file=sys.stderr,
+            )
+        print(
+            "Use --token-path <dir> to target a legacy single-user token directory.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     user_name = args.user
     user_record = None
     if user_name is not None:
@@ -541,10 +543,9 @@ Examples:
             )
             sys.exit(1)
 
-    # Get token paths
+    # Get token path
     if user_name is not None:
         token_path = users.user_token_path(user_name)
-        token_base64_path = os.path.join(token_path, "garmin_tokens_base64")
         if not os.path.isdir(token_path):
             try:
                 os.makedirs(token_path, mode=0o700, exist_ok=True)
@@ -557,7 +558,6 @@ Examples:
                 sys.exit(1)
     else:
         token_path = args.token_path or get_token_path()
-        token_base64_path = get_token_base64_path()
 
     # Resolve is_cn: CLI flag takes priority; for a named user fall back to the
     # stored region (never GARMIN_IS_CN), otherwise env var, then default False.
@@ -582,7 +582,6 @@ Examples:
             success = diagnose_tokens(
                 token_path,
                 is_cn,
-                base64_path=token_base64_path,
                 username=user_name,
             )
         else:
@@ -598,7 +597,7 @@ Examples:
         sys.exit(0 if success else 1)
 
     # Authenticate mode
-    success = authenticate(token_path, token_base64_path, args.force_reauth, is_cn)
+    success = authenticate(token_path, args.force_reauth, is_cn)
     sys.exit(0 if success else 1)
 
 

@@ -9,7 +9,6 @@ import pytest
 
 from garmin_mcp.token_utils import (
     get_token_path,
-    get_token_base64_path,
     resolve_token_path,
     token_exists,
     validate_tokens,
@@ -72,36 +71,6 @@ class TestResolveTokenPath:
         absolute_path = tmp_path / ".garminconnect"
 
         assert resolve_token_path(str(absolute_path)) == str(absolute_path)
-
-
-class TestGetTokenBase64Path:
-    """Tests for get_token_base64_path function."""
-
-    def test_default_path(self):
-        """Test that default path is returned when env var not set."""
-        with patch.dict(os.environ, {}, clear=False):
-            # Remove GARMINTOKENS_BASE64 if set
-            os.environ.pop("GARMINTOKENS_BASE64", None)
-            assert (
-                Path(get_token_base64_path())
-                == Path.home() / ".garminconnect_base64"
-            )
-
-    def test_env_var_path(self):
-        """Test that environment variable path is used when set."""
-        with patch.dict(os.environ, {"GARMINTOKENS_BASE64": "/custom/path.b64"}):
-            assert get_token_base64_path() == "/custom/path.b64"
-
-    def test_env_var_home_placeholder_is_resolved(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        monkeypatch.setenv(
-            "GARMINTOKENS_BASE64", "${HOME}/.garminconnect_base64"
-        )
-
-        assert Path(get_token_base64_path()) == (
-            tmp_path / ".garminconnect_base64"
-        )
 
 
 class TestTokenExists:
@@ -215,7 +184,7 @@ class TestRemoveTokens:
             token_file.write_text("test")
 
             assert token_dir.exists()
-            remove_tokens(str(token_dir), "/nonexistent/base64")
+            remove_tokens(str(token_dir))
             assert not token_dir.exists()
 
     def test_remove_token_file(self):
@@ -226,33 +195,17 @@ class TestRemoveTokens:
 
         try:
             assert Path(tmpfile_path).exists()
-            remove_tokens(tmpfile_path, "/nonexistent/base64")
+            remove_tokens(tmpfile_path)
             assert not Path(tmpfile_path).exists()
         finally:
             # Cleanup in case test fails
             if Path(tmpfile_path).exists():
                 Path(tmpfile_path).unlink()
 
-    def test_remove_both_paths(self):
-        """Test removing both token directory and base64 file."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            token_dir = Path(tmpdir) / "tokens"
-            token_dir.mkdir()
-            base64_file = Path(tmpdir) / "tokens.b64"
-            base64_file.write_text("encoded")
-
-            assert token_dir.exists()
-            assert base64_file.exists()
-
-            remove_tokens(str(token_dir), str(base64_file))
-
-            assert not token_dir.exists()
-            assert not base64_file.exists()
-
     def test_remove_nonexistent_paths(self):
         """Test removing paths that don't exist (should not error)."""
         # Should not raise any exceptions
-        remove_tokens("/nonexistent/path1", "/nonexistent/path2")
+        remove_tokens("/nonexistent/path1")
 
 
 class TestGetTokenInfo:

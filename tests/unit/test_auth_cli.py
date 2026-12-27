@@ -3,9 +3,8 @@
 import os
 import sys
 import tempfile
-import base64
 from pathlib import Path
-from unittest.mock import Mock, patch, call, mock_open
+from unittest.mock import Mock, patch, call
 
 import pytest
 
@@ -38,19 +37,28 @@ class TestGetCredentials:
 
     def test_both_email_sources_error(self):
         """Test error when both GARMIN_EMAIL and GARMIN_EMAIL_FILE are set."""
-        with patch.dict(os.environ, {"GARMIN_EMAIL": "test@example.com", "GARMIN_EMAIL_FILE": "/path/to/file"}):
+        with patch.dict(
+            os.environ,
+            {"GARMIN_EMAIL": "test@example.com", "GARMIN_EMAIL_FILE": "/path/to/file"},
+        ):
             with pytest.raises(ValueError, match="Must only provide one"):
                 get_credentials()
 
     def test_both_password_sources_error(self):
         """Test error when both GARMIN_PASSWORD and GARMIN_PASSWORD_FILE are set."""
-        with patch.dict(os.environ, {"GARMIN_PASSWORD": "secret", "GARMIN_PASSWORD_FILE": "/path/to/file"}):
+        with patch.dict(
+            os.environ,
+            {"GARMIN_PASSWORD": "secret", "GARMIN_PASSWORD_FILE": "/path/to/file"},
+        ):
             with pytest.raises(ValueError, match="Must only provide one"):
                 get_credentials()
 
     def test_from_env_vars(self):
         """Test getting credentials from environment variables."""
-        with patch.dict(os.environ, {"GARMIN_EMAIL": "test@example.com", "GARMIN_PASSWORD": "secret"}):
+        with patch.dict(
+            os.environ,
+            {"GARMIN_EMAIL": "test@example.com", "GARMIN_PASSWORD": "secret"},
+        ):
             email, password = get_credentials()
             assert email == "test@example.com"
             assert password == "secret"
@@ -63,10 +71,13 @@ class TestGetCredentials:
             email_file.write_text("file@example.com")
             password_file.write_text("filesecret")
 
-            with patch.dict(os.environ, {
-                "GARMIN_EMAIL_FILE": str(email_file),
-                "GARMIN_PASSWORD_FILE": str(password_file)
-            }):
+            with patch.dict(
+                os.environ,
+                {
+                    "GARMIN_EMAIL_FILE": str(email_file),
+                    "GARMIN_PASSWORD_FILE": str(password_file),
+                },
+            ):
                 email, password = get_credentials()
                 assert email == "file@example.com"
                 assert password == "filesecret"
@@ -110,9 +121,16 @@ class TestGetCredentials:
                 get_credentials()
 
     @pytest.mark.parametrize("name", ["GARMIN_EMAIL", "GARMIN_PASSWORD"])
-    def test_unreadable_secret_file_raises_value_error(self, name, tmp_path, monkeypatch):
+    def test_unreadable_secret_file_raises_value_error(
+        self, name, tmp_path, monkeypatch
+    ):
         """A missing *_FILE path is reported as a ValueError naming the variable and path."""
-        for var in ("GARMIN_EMAIL", "GARMIN_EMAIL_FILE", "GARMIN_PASSWORD", "GARMIN_PASSWORD_FILE"):
+        for var in (
+            "GARMIN_EMAIL",
+            "GARMIN_EMAIL_FILE",
+            "GARMIN_PASSWORD",
+            "GARMIN_PASSWORD_FILE",
+        ):
             monkeypatch.delenv(var, raising=False)
         other = "GARMIN_PASSWORD" if name == "GARMIN_EMAIL" else "GARMIN_EMAIL"
         monkeypatch.setenv(other, "x")
@@ -135,7 +153,7 @@ class TestAuthenticate:
         monkeypatch.setenv("GARMIN_EMAIL_FILE", str(missing))
         monkeypatch.setenv("GARMIN_PASSWORD", "x")
 
-        result = authenticate(str(tmp_path / "tokens"), str(tmp_path / "b64"), force_reauth=True)
+        result = authenticate(str(tmp_path / "tokens"), force_reauth=True)
 
         assert result is False
         err = capsys.readouterr().err
@@ -150,7 +168,7 @@ class TestAuthenticate:
         mock_validate.return_value = (True, "")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is True
         mock_exists.assert_called_once()
@@ -162,7 +180,15 @@ class TestAuthenticate:
     @patch("garmin_mcp.auth_cli.Garmin")
     @patch("garmin_mcp.auth_cli._verify_saved_tokens", return_value=(True, "Test User"))
     @patch("garmin_mcp.auth_cli.os.chmod")
-    def test_existing_valid_tokens_with_force(self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_validate, mock_exists):
+    def test_existing_valid_tokens_with_force(
+        self,
+        mock_chmod,
+        mock_verify,
+        mock_garmin,
+        mock_get_creds,
+        mock_validate,
+        mock_exists,
+    ):
         """Test that force flag re-authenticates even with valid tokens."""
         mock_exists.return_value = True
         mock_validate.return_value = (True, "")
@@ -174,8 +200,7 @@ class TestAuthenticate:
         mock_garmin.return_value = mock_garmin_instance
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("builtins.open", mock_open(read_data="{}")):
-                result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=True)
+            result = authenticate(tmpdir, force_reauth=True)
 
         assert result is True
         mock_garmin_instance.client.login.assert_called_once_with(
@@ -187,7 +212,9 @@ class TestAuthenticate:
     @patch("garmin_mcp.auth_cli.Garmin")
     @patch("garmin_mcp.auth_cli._verify_saved_tokens", return_value=(True, "Test User"))
     @patch("garmin_mcp.auth_cli.os.chmod")
-    def test_successful_authentication(self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists):
+    def test_successful_authentication(
+        self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists
+    ):
         """Test successful authentication flow."""
         mock_exists.return_value = False
         mock_get_creds.return_value = ("test@example.com", "secret")
@@ -197,14 +224,8 @@ class TestAuthenticate:
         mock_garmin_instance.client.login.return_value = (None, None)
         mock_garmin.return_value = mock_garmin_instance
 
-        token_data = '{"token": "test"}'
-        expected_b64 = base64.b64encode(token_data.encode()).decode()
-        m = mock_open(read_data=token_data)
-
         with tempfile.TemporaryDirectory() as tmpdir:
-            base64_path = f"{tmpdir}/base64.txt"
-            with patch("builtins.open", m):
-                result = authenticate(tmpdir, base64_path, force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is True
         mock_garmin_instance.client.login.assert_called_once_with(
@@ -213,10 +234,8 @@ class TestAuthenticate:
         mock_garmin_instance.client.dump.assert_called_once_with(tmpdir)
         # Tokens are verified by an independent token-based login
         mock_verify.assert_called_once()
-        # Verify base64-encoded token data was written to the base64 file
-        m().write.assert_called_once_with(expected_b64)
-        # Verify restrictive permissions were applied to the base64 file
-        mock_chmod.assert_any_call(os.path.expanduser(base64_path), 0o600)
+        # Verify restrictive permissions were applied to the token directory
+        mock_chmod.assert_any_call(tmpdir, 0o700)
 
     @patch("garmin_mcp.auth_cli.token_exists", return_value=False)
     @patch(
@@ -244,33 +263,32 @@ class TestAuthenticate:
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
         mock_garmin.return_value.client.login.return_value = (None, None)
 
-        with patch("builtins.open", mock_open(read_data="{}")):
-            result = authenticate(
-                "${HOME}/.garminconnect",
-                "${HOME}/.garminconnect_base64",
-            )
+        result = authenticate("${HOME}/.garminconnect")
 
         expected_token_path = str(tmp_path / ".garminconnect")
-        expected_base64_path = str(tmp_path / ".garminconnect_base64")
         assert result is True
         mock_exists.assert_called_once_with(expected_token_path)
         mock_garmin.return_value.client.dump.assert_called_once_with(
             expected_token_path
         )
         mock_verify.assert_called_once_with(expected_token_path, False)
-        mock_chmod.assert_any_call(expected_base64_path, 0o600)
 
     @patch("garmin_mcp.auth_cli.token_exists")
     @patch("garmin_mcp.auth_cli.get_credentials")
     @patch("garmin_mcp.auth_cli.Garmin")
     @patch("garmin_mcp.auth_cli._verify_saved_tokens")
     @patch("garmin_mcp.auth_cli.os.chmod")
-    def test_unverifiable_tokens_fail(self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists):
+    def test_unverifiable_tokens_fail(
+        self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists
+    ):
         """Login that produces unauthenticated tokens must fail, not report success."""
         mock_exists.return_value = False
         mock_get_creds.return_value = ("test@example.com", "secret")
         # Login "succeeds" but the saved tokens don't actually authenticate.
-        mock_verify.return_value = (False, "session is not authenticated (no profile returned)")
+        mock_verify.return_value = (
+            False,
+            "session is not authenticated (no profile returned)",
+        )
 
         mock_garmin_instance = Mock()
         mock_garmin_instance.client = Mock()
@@ -278,8 +296,7 @@ class TestAuthenticate:
         mock_garmin.return_value = mock_garmin_instance
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("builtins.open", mock_open(read_data="{}")):
-                result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is False
 
@@ -291,7 +308,7 @@ class TestAuthenticate:
         mock_get_creds.side_effect = ValueError("Email is required")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is False
 
@@ -304,18 +321,25 @@ class TestAuthenticate:
 
         mock_exists.return_value = False
         mock_get_creds.return_value = ("test@example.com", "wrongpassword")
-        mock_garmin.return_value.client.login.side_effect = GarminConnectAuthenticationError("Invalid credentials")
+        mock_garmin.return_value.client.login.side_effect = (
+            GarminConnectAuthenticationError("Invalid credentials")
+        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is False
 
     @patch("garmin_mcp.auth_cli.token_exists", return_value=False)
-    @patch("garmin_mcp.auth_cli.get_credentials", return_value=("test@example.com", "secret"))
+    @patch(
+        "garmin_mcp.auth_cli.get_credentials",
+        return_value=("test@example.com", "secret"),
+    )
     @patch("garmin_mcp.auth_cli.Garmin")
     @patch("garmin_mcp.auth_cli.os.chmod")
-    def test_profile_without_full_name_succeeds(self, mock_chmod, mock_garmin, mock_get_creds, mock_exists, capsys):
+    def test_profile_without_full_name_succeeds(
+        self, mock_chmod, mock_garmin, mock_get_creds, mock_exists, capsys
+    ):
         """Valid tokens for a profile with no full name must not be reported as failed."""
         # Mock both entry points: the credential exchange and the token login
         # used to verify the saved tokens.
@@ -325,8 +349,7 @@ class TestAuthenticate:
         mock_garmin.return_value.display_name = "abc123"
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("builtins.open", mock_open(read_data="{}")):
-                result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is True
         assert "Logged in as: abc123" in capsys.readouterr().out
@@ -367,7 +390,10 @@ class TestVerifySavedTokens:
             "Failed to retrieve social profile"
         )
 
-        assert _verify_saved_tokens("/tokens") == (False, "Failed to retrieve social profile")
+        assert _verify_saved_tokens("/tokens") == (
+            False,
+            "Failed to retrieve social profile",
+        )
 
 
 class TestVerifyTokens:
@@ -381,7 +407,7 @@ class TestVerifyTokens:
             "expanded_path": "/test/path",
             "exists": False,
             "valid": False,
-            "error": ""
+            "error": "",
         }
 
         result = verify_tokens("/test/path")
@@ -395,7 +421,7 @@ class TestVerifyTokens:
             "expanded_path": "/test/path",
             "exists": True,
             "valid": True,
-            "error": ""
+            "error": "",
         }
 
         result = verify_tokens("/test/path")
@@ -409,7 +435,7 @@ class TestVerifyTokens:
             "expanded_path": "/test/path",
             "exists": True,
             "valid": False,
-            "error": "Token expired"
+            "error": "Token expired",
         }
 
         result = verify_tokens("/test/path")
@@ -466,7 +492,7 @@ class TestMain:
 
         assert exc_info.value.code == 0
         # Check that force_reauth=True was passed
-        assert mock_authenticate.call_args[0][2] is True
+        assert mock_authenticate.call_args[0][1] is True
 
     @patch("sys.argv", ["garmin-mcp-auth", "--token-path", "/custom/path"])
     @patch("garmin_mcp.auth_cli.authenticate")
@@ -492,7 +518,7 @@ class TestMain:
 
         assert exc_info.value.code == 0
         # Check that is_cn=True was passed
-        assert mock_authenticate.call_args[0][3] is True
+        assert mock_authenticate.call_args[0][2] is True
 
     @patch("sys.argv", ["garmin-mcp-auth"])
     @patch("garmin_mcp.auth_cli.authenticate")
@@ -506,7 +532,7 @@ class TestMain:
 
         assert exc_info.value.code == 0
         # Check that is_cn=True was passed via env var
-        assert mock_authenticate.call_args[0][3] is True
+        assert mock_authenticate.call_args[0][2] is True
 
     @patch("sys.argv", ["garmin-mcp-auth"])
     @patch("garmin_mcp.auth_cli.authenticate")
@@ -521,7 +547,7 @@ class TestMain:
 
         assert exc_info.value.code == 0
         # Check that is_cn=False was passed
-        assert mock_authenticate.call_args[0][3] is False
+        assert mock_authenticate.call_args[0][2] is False
 
 
 class TestAuthenticateIsCn:
@@ -532,7 +558,9 @@ class TestAuthenticateIsCn:
     @patch("garmin_mcp.auth_cli.Garmin")
     @patch("garmin_mcp.auth_cli._verify_saved_tokens", return_value=(True, "Test User"))
     @patch("garmin_mcp.auth_cli.os.chmod")
-    def test_authenticate_passes_is_cn_true(self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists):
+    def test_authenticate_passes_is_cn_true(
+        self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists
+    ):
         """Test that is_cn=True is passed to Garmin constructor."""
         mock_exists.return_value = False
         mock_get_creds.return_value = ("test@example.com", "secret")
@@ -543,8 +571,7 @@ class TestAuthenticateIsCn:
         mock_garmin.return_value = mock_garmin_instance
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("builtins.open", mock_open(read_data="{}")):
-                result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False, is_cn=True)
+            result = authenticate(tmpdir, force_reauth=False, is_cn=True)
 
         assert result is True
         # Verify Garmin was called with is_cn=True (verification login is mocked out)
@@ -561,7 +588,9 @@ class TestAuthenticateIsCn:
     @patch("garmin_mcp.auth_cli.Garmin")
     @patch("garmin_mcp.auth_cli._verify_saved_tokens", return_value=(True, "Test User"))
     @patch("garmin_mcp.auth_cli.os.chmod")
-    def test_authenticate_passes_is_cn_false(self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists):
+    def test_authenticate_passes_is_cn_false(
+        self, mock_chmod, mock_verify, mock_garmin, mock_get_creds, mock_exists
+    ):
         """Test that is_cn=False is passed to Garmin constructor by default."""
         mock_exists.return_value = False
         mock_get_creds.return_value = ("test@example.com", "secret")
@@ -572,8 +601,7 @@ class TestAuthenticateIsCn:
         mock_garmin.return_value = mock_garmin_instance
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            with patch("builtins.open", mock_open(read_data="{}")):
-                result = authenticate(tmpdir, f"{tmpdir}/base64", force_reauth=False)
+            result = authenticate(tmpdir, force_reauth=False)
 
         assert result is True
         # Verify Garmin was called with is_cn=False (verification login is mocked out)
@@ -628,12 +656,13 @@ class TestDiagnoseTokens:
             '{"di_token": "a", "di_refresh_token": "b", "di_client_id": "c"}'
         )
 
-    def test_missing_directory_fails_without_network(self, monkeypatch, tmp_path, capsys):
+    def test_missing_directory_fails_without_network(
+        self, monkeypatch, tmp_path, capsys
+    ):
         from garmin_mcp.auth_cli import diagnose_tokens
 
         missing = tmp_path / "nope"
         monkeypatch.setenv("GARMINTOKENS", str(missing))
-        monkeypatch.setenv("GARMINTOKENS_BASE64", str(tmp_path / "b64"))
         with patch("garmin_mcp.auth_cli.validate_tokens") as mock_validate:
             result = diagnose_tokens(None, is_cn=False)
 
@@ -644,7 +673,6 @@ class TestDiagnoseTokens:
         assert f"Token directory      : {missing}" in out
         assert "state              : MISSING" in out
         assert "garmin_tokens.json   : MISSING" in out
-        assert "the server does not read it" in out
 
     def test_valid_tokens_report_success(self, monkeypatch, tmp_path, capsys):
         from garmin_mcp.auth_cli import diagnose_tokens
@@ -652,8 +680,9 @@ class TestDiagnoseTokens:
         store = tmp_path / "tokens"
         self._write_tokens(store)
         monkeypatch.delenv("GARMINTOKENS", raising=False)
-        monkeypatch.setenv("GARMINTOKENS_BASE64", str(tmp_path / "b64"))
-        with patch("garmin_mcp.auth_cli.validate_tokens", return_value=(True, "")) as mock_validate:
+        with patch(
+            "garmin_mcp.auth_cli.validate_tokens", return_value=(True, "")
+        ) as mock_validate:
             result = diagnose_tokens(str(store), is_cn=True)
 
         out = capsys.readouterr().out
@@ -669,7 +698,6 @@ class TestDiagnoseTokens:
         store = tmp_path / "tokens"
         self._write_tokens(store)
         monkeypatch.setenv("GARMINTOKENS", str(tmp_path / "elsewhere"))
-        monkeypatch.setenv("GARMINTOKENS_BASE64", str(tmp_path / "b64"))
         with patch(
             "garmin_mcp.auth_cli.validate_tokens",
             return_value=(False, "Tokens expired or invalid"),
@@ -689,7 +717,6 @@ class TestDiagnoseTokens:
         store.mkdir()
         (store / "garmin_tokens.json").write_text("{nope")
         (store / "oauth2_token.json").write_text("{}")
-        monkeypatch.setenv("GARMINTOKENS_BASE64", str(tmp_path / "b64"))
         with patch("garmin_mcp.auth_cli.validate_tokens") as mock_validate:
             result = diagnose_tokens(str(store), is_cn=False)
 
@@ -712,7 +739,10 @@ class TestDiagnoseTokens:
         mock_verify.assert_not_called()
         mock_authenticate.assert_not_called()
 
-    @patch("sys.argv", ["garmin-mcp-auth", "--diagnose", "--token-path", "/custom/path", "--is-cn"])
+    @patch(
+        "sys.argv",
+        ["garmin-mcp-auth", "--diagnose", "--token-path", "/custom/path", "--is-cn"],
+    )
     @patch("garmin_mcp.auth_cli.diagnose_tokens", return_value=False)
     def test_main_diagnose_failure_exit_code(self, mock_diagnose):
         with pytest.raises(SystemExit) as exc_info:
