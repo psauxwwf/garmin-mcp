@@ -496,6 +496,9 @@ uvx --python 3.13 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-au
 # OAuth tokens will be saved to ~/.garminconnect
 ```
 
+`garmin-mcp auth` runs the same interactive login and accepts the same options;
+`garmin-mcp-auth` remains as a legacy entry point.
+
 You can verify your credentials at any time with
 ```bash
 uv run garmin-mcp-auth --verify
@@ -542,11 +545,13 @@ For Codex and other clients, see the examples below.
 
 ---
 
-### Using more than one Garmin account
+### Using more than one Garmin account (legacy single-user setups)
 
-A single server process is bound to one Garmin account. To use several accounts
-at once, run **one server instance per account**, each with its own token
-directory, selected with the `GARMINTOKENS` environment variable.
+In stdio and legacy single-user HTTP mode, one server process is bound to one
+Garmin account. To use several accounts that way, run **one server instance per
+account**, each with its own token directory, selected with the `GARMINTOKENS`
+environment variable. To serve several accounts from a single HTTP server using
+per-user API keys, see [Multi-user HTTP server](#multi-user-http-server).
 
 `GARMINTOKENS` defaults to `~/.garminconnect`. Point it somewhere else and the
 server reads and writes tokens there instead, leaving the default store
@@ -679,6 +684,7 @@ Your Garmin Connect credentials are read from environment variables:
 - `GARMIN_FIT_DOWNLOAD_DIR`: Default directory for downloaded activity files. When set, skips the first-run setup prompt in `download_activity_file`.
 - `GARMIN_TZ`: Your IANA time zone (e.g. `America/Los_Angeles`). `add_body_composition` and `set_blood_pressure` interpret timestamps without an offset in this zone; otherwise they use UTC, independent of the server's zone. A date-only body composition entry uses noon in this zone or UTC. An explicit offset (e.g. `2026-11-02T18:36:00-05:00`) takes precedence. Set `GARMIN_TZ` or provide an offset to preserve your local wall time and calendar day; noon UTC can be a different day in some time zones. With no timestamp, blood pressure uses the current time in `GARMIN_TZ` or UTC. `get_device_last_used` reports an offset and uses this zone if set, otherwise the server's zone.
 - `GARMIN_FIT_CONFIG`: Path to the persisted download-directory config file (default: `~/.garminconnect_fit_config.json`).
+- `GARMIN_MCP_DATA_DIR`: Data directory for multi-user HTTP mode (default: `~/.garmin-mcp`). Stores `users.json` (SHA-256 API-key hashes, mode `0600`) and per-user token directories `users/<name>/garmin_tokens.json` (directory `0700`). Shared by the server and the `garmin-mcp user ...` / `garmin-mcp auth <name>` CLI commands. See [Multi-user HTTP server](#multi-user-http-server).
 
 File-based secrets are useful in certain environments, such as inside a Docker container. Note that you cannot set both `GARMIN_EMAIL` and `GARMIN_EMAIL_FILE`, similarly you cannot set both `GARMIN_PASSWORD` and `GARMIN_PASSWORD_FILE`.
 
@@ -689,9 +695,9 @@ File-based secrets are useful in certain environments, such as inside a Docker c
 By default the server communicates over **stdio**, which is what Claude Desktop, the MCP Inspector, and most local clients expect. To serve over **HTTP** instead (e.g. when running in a container or Kubernetes), set the transport via environment variables:
 
 - `GARMIN_MCP_TRANSPORT`: `stdio` (default), `streamable-http`, or `sse`
-- `GARMIN_MCP_HOST`: bind address for HTTP transports (default `127.0.0.1`; set to `0.0.0.0` only together with `GARMIN_MCP_HTTP_TOKEN` or behind an authenticating reverse proxy)
+- `GARMIN_MCP_HOST`: bind address for HTTP transports (default `127.0.0.1`; set to `0.0.0.0` only with multi-user users configured, together with `GARMIN_MCP_HTTP_TOKEN`, or behind an authenticating reverse proxy)
 - `GARMIN_MCP_PORT`: bind port for HTTP transports (default `8000`)
-- `GARMIN_MCP_HTTP_TOKEN`: shared secret for the HTTP transports. When set, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint).
+- `GARMIN_MCP_HTTP_TOKEN`: shared secret for legacy single-user HTTP transports. When set and no multi-user users are configured, every request to `/mcp`, `/sse` and `/messages/` must carry `Authorization: Bearer <token>`; anything else gets `401`. `/healthz` and `/readyz` stay open for probes. See [Protecting the HTTP endpoint](#protecting-the-http-endpoint) and [Multi-user HTTP server](#multi-user-http-server).
 - `GARMIN_MCP_STATELESS_HTTP`: set to `true` to run `streamable-http` without sessions (default `false`). The MCP SDK drops a stateful session after 30 minutes idle, so the first call after an idle gap gets `404 Session not found`; some clients (including claude.ai custom connectors) report that as a failed tool call rather than re-initializing and retrying. Stateless mode has no sessions to expire. No tool in this server depends on session state, so nothing is lost. Recommended for long-lived remote deployments.
 - `GARMIN_MCP_CALL_TIMEOUT`: per-request timeout in seconds for calls to Garmin (default `90`). Garmin's API occasionally stalls a single request indefinitely; without this bound the call hangs until the MCP client's own timeout fires and reports the whole server as unresponsive. On timeout the tool returns a clear, retry-able error instead. Set to `0` to disable the bound.
 
@@ -703,13 +709,14 @@ When an HTTP transport is selected:
 
 - MCP clients connect to the **`/mcp`** path (e.g. `http://localhost:8000/mcp`).
 - **`GET /healthz`** returns `ok` as soon as the server is up — use it as a **liveness** probe.
-- **`GET /readyz`** reports whether Garmin login has finished — use it as a **readiness** probe. It returns `200 {"status": "ready"}` once login succeeded, and `503` with `{"status": "pending"}` while login is still running or `{"status": "failed"}` if it failed (re-run `garmin-mcp-auth` and restart).
+- **`GET /readyz`** reports readiness. In single-user mode it reports whether Garmin login has finished: `200 {"status": "ready"}` once login succeeded, `503` with `{"status": "pending"}` while login is still running, or `{"status": "failed"}` if it failed (re-run `garmin-mcp-auth` and restart). In multi-user mode it returns `200 {"status": "ready", "mode": "multi-user", "users": N}` once the users config is loaded; per-user token errors appear on that user's tool calls.
 
 #### Protecting the HTTP endpoint
 
 The HTTP transports expose full read/write access to the Garmin account, so
-the server binds to loopback by default. For anything reachable from other
-machines, set a shared secret and have the client send it as a bearer token:
+the server binds to loopback by default. In **legacy single-user mode**, for
+anything reachable from other machines, set a shared secret and have the client
+send it as a bearer token:
 
 ```bash
 export GARMIN_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
@@ -734,6 +741,92 @@ loopback address it prints a warning on stderr that the account is exposed. A
 reverse proxy with its own authentication (nginx, Traefik, Authelia, etc.)
 remains a fine alternative; the token is the small, built-in option for the
 common self-hosted case.
+
+### Multi-user HTTP server
+
+A single HTTP server process can serve several Garmin accounts, each addressed
+by its own API key. Every request must send `Authorization: Bearer <key>`; the
+key maps to a user and that user's Garmin account. The server lazily logs into
+each user's Garmin account from their saved tokens, so the password is only
+needed during the interactive CLI login.
+
+`GARMIN_MCP_DATA_DIR` selects the data directory (default `~/.garmin-mcp`):
+
+- `users.json` — user records with SHA-256 API-key hashes only (mode `0600`).
+  The key itself is printed once when created; save it.
+- `users/<name>/garmin_tokens.json` — per-user Garmin OAuth tokens (user
+  directory `0700`, token file `0600`).
+
+#### Setup
+
+```bash
+export GARMIN_MCP_DATA_DIR=~/.garmin-mcp
+garmin-mcp user add alice           # prints the API key once; store it
+garmin-mcp auth alice               # interactive Garmin login (email/password/MFA)
+
+GARMIN_MCP_TRANSPORT=streamable-http \
+GARMIN_MCP_HOST=0.0.0.0 \
+garmin-mcp
+```
+
+Add `--is-cn` for a Garmin Connect China (garmin.cn) account, e.g.
+`garmin-mcp user add alice --is-cn`. The region is stored per user and reused
+by `garmin-mcp auth alice` and the server.
+
+Manage users with the same `GARMIN_MCP_DATA_DIR`:
+
+```bash
+garmin-mcp user list                # name, region, token presence, key hash prefix
+garmin-mcp user rotate-key alice    # prints a new key; old key stops working immediately
+garmin-mcp user remove alice        # removes the user and deletes their tokens
+```
+
+The running server reloads `users.json` when it changes, so user additions,
+key rotations and removals take effect without a restart. Garmin OAuth tokens
+last about six months and refresh automatically while in use; if they expire,
+run `garmin-mcp auth alice` again. `garmin-mcp auth` without a username and
+`garmin-mcp-auth` keep the legacy single-user behavior.
+
+#### Client configuration
+
+Point the client at `https://host/mcp` and send the user's API key as a bearer
+header (the exact config schema varies by client; for example):
+
+```json
+{
+  "mcpServers": {
+    "garmin": {
+      "type": "http",
+      "url": "https://host/mcp",
+      "headers": {
+        "Authorization": "Bearer <key>"
+      }
+    }
+  }
+}
+```
+
+Or with curl:
+
+```bash
+curl -i -H "Authorization: Bearer $GARMIN_KEY" https://host/mcp
+```
+
+#### Behavior and recommendations
+
+- Multi-user mode is active whenever `users.json` contains users. When it is
+  active, HTTP requests use only user API keys; the legacy
+  `GARMIN_MCP_HTTP_TOKEN` and env-account flows are not used for them. With no
+  users configured, legacy single-user HTTP mode remains. stdio stays
+  single-user via env vars or saved tokens as before.
+- `/healthz` and `/readyz` stay open for probes; see
+  [Transport](#transport) for the multi-user `/readyz` response.
+- Serve the endpoint over HTTPS (reverse proxy such as nginx, Traefik, or
+  Caddy): API keys travel in the `Authorization` header and would otherwise be
+  sent in plaintext.
+- `GARMIN_MCP_STATELESS_HTTP=true` is recommended for long-lived remote
+  deployments. Stateful mode also works and binds each MCP session to the key
+  owner.
 
 ### Garmin Connect China (garmin.cn)
 
@@ -1049,6 +1142,11 @@ docker volume inspect garmin_mcp_garmin-tokens
 # Remove the volume (will require re-authentication)
 docker volume rm garmin_mcp_garmin-tokens
 ```
+
+For a shared multi-user HTTP deployment, mount a volume for `GARMIN_MCP_DATA_DIR`
+and create/authenticate users with `docker compose run`; see the commented
+examples in [docker-compose.yml](docker-compose.yml) and the
+[Multi-user HTTP server](#multi-user-http-server) section.
 
 #### Using with Claude Desktop via Docker
 

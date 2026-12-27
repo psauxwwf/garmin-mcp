@@ -26,12 +26,16 @@ RUN uv pip install -e .
 COPY tests/ ./tests/
 COPY pytest.ini ./
 
-# Create directory for Garmin tokens
+# Create directory for legacy single-user Garmin tokens (GARMINTOKENS)
 RUN mkdir -p /root/.garminconnect && \
     chmod 700 /root/.garminconnect
+# Multi-user HTTP mode stores users.json and per-user tokens in
+# GARMIN_MCP_DATA_DIR (default /root/.garmin-mcp, created on first use).
+# Mount a volume there to persist users across container recreation.
 
 # Expose the HTTP port. The image defaults to stdio (Claude Desktop, Inspector);
-# set GARMIN_MCP_TRANSPORT=streamable-http to serve over this port (e.g. in k8s).
+# set GARMIN_MCP_TRANSPORT=streamable-http to serve over this port (e.g. in k8s
+# or multi-user HTTP deployments).
 # EXPOSE 8000
 
 # Set the entrypoint to run the MCP server

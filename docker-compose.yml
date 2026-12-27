@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: garmin-mcp-server
 
-    # Option 1: Use environment variables directly
+    # Option 1: Use environment variables directly (legacy single-user mode)
     environment:
       - GARMIN_EMAIL=${GARMIN_EMAIL}
       - GARMIN_PASSWORD=${GARMIN_PASSWORD}
@@ -26,13 +26,33 @@ services:
     #   - garmin_email
     #   - garmin_password
 
-    # Expose the HTTP transport (only with GARMIN_MCP_HTTP_TOKEN set above)
+    # Multi-user HTTP example (see README "Multi-user HTTP server"):
+    # One server serves several Garmin accounts, each using its own API key
+    # sent as "Authorization: Bearer <key>". Requires the garmin-mcp-data
+    # volume below and the ports block (put HTTPS/reverse proxy in front).
+    # Replace/add these environment entries:
+    #   - GARMIN_MCP_DATA_DIR=/root/.garmin-mcp
+    #   - GARMIN_MCP_TRANSPORT=streamable-http
+    #   - GARMIN_MCP_HOST=0.0.0.0
+    #   - GARMIN_MCP_STATELESS_HTTP=true  # recommended for remote deployments
+    # Create users and log in with the same data dir volume:
+    #   docker compose run --rm --entrypoint garmin-mcp garmin-mcp user add alice
+    #   docker compose run --rm --entrypoint garmin-mcp garmin-mcp auth alice
+    # (or without the volume for legacy single-user MFA:
+    #  docker compose run --rm --entrypoint garmin-mcp garmin-mcp auth)
+
+    # Expose the HTTP transport (only with GARMIN_MCP_HTTP_TOKEN or multi-user
+    # users configured, or behind an authenticating reverse proxy)
     # ports:
     #   - "8000:8000"
 
     # Mount volume to persist Garmin OAuth tokens
     volumes:
+      # Legacy single-user tokens (~/.garminconnect)
       - garmin-tokens:/root/.garminconnect
+      # Multi-user data dir: users.json (API-key hashes) and per-user tokens
+      # under users/<name>/garmin_tokens.json. Safe to mount in legacy mode too.
+      - garmin-mcp-data:/root/.garmin-mcp
 
     # Restart policy
     restart: unless-stopped
@@ -43,6 +63,8 @@ services:
 
 volumes:
   garmin-tokens:
+    driver: local
+  garmin-mcp-data:
     driver: local
 
 # Uncomment if using file-based secrets
