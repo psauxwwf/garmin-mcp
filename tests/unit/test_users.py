@@ -396,6 +396,41 @@ class TestUserStore:
         assert store.generation() == 2
         assert store.snapshot().keys() == {"bob"}
 
+    def test_reload_detects_in_place_mtime_change(self, data_dir):
+        key = users.add_user("alice")
+        store = UserStore()
+        record = users.get_user("alice")
+        assert record is not None
+
+        # Rewrite the same inode with the same byte length, changing only mtime.
+        new_key = "in-place-rotated-key"
+        payload = (
+            json.dumps(
+                {
+                    "version": 1,
+                    "users": {
+                        "alice": {**record, "key_sha256": users.hash_key(new_key)}
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        )
+        stat_before = os.stat(users.get_users_file())
+        assert len(payload.encode("utf-8")) == stat_before.st_size
+        with open(users.get_users_file(), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(payload)
+        os.utime(
+            users.get_users_file(),
+            ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns + 1_000_000),
+        )
+
+        assert store.reload_if_changed() is True
+        assert store.generation() == 1
+        assert store.find_by_key(key) is None
+        assert store.find_by_key(new_key) == "alice"
+
     def test_snapshot_and_get_return_copies(self, data_dir):
         users.add_user("alice", is_cn=True)
         store = UserStore()
