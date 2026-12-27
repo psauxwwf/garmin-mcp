@@ -286,6 +286,24 @@ def test_main_stdio_keeps_legacy_login_even_with_users(monkeypatch, tmp_path):
     assert activity_management.garmin_client.manager is None
 
 
+def test_main_exits_on_malformed_users_file(monkeypatch, tmp_path, capsys):
+    data_dir = tmp_path / "broken-startup"
+    data_dir.mkdir()
+    (data_dir / "users.json").write_text("{broken")
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(data_dir))
+    _http_env(monkeypatch)
+    init_api = Mock()
+    monkeypatch.setattr(garmin_mcp, "init_api", init_api)
+    monkeypatch.setattr(FastMCP, "run", lambda _self, **_kwargs: None)
+
+    with pytest.raises(SystemExit) as exc_info:
+        garmin_mcp.main()
+
+    assert exc_info.value.code == 1
+    assert "Invalid JSON" in capsys.readouterr().err
+    init_api.assert_not_called()
+
+
 def test_multi_user_readiness_reports_error_for_broken_users_file(
     monkeypatch, tmp_path
 ):

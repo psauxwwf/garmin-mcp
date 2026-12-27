@@ -178,6 +178,21 @@ class TestRoutingGarminProxy:
         with pytest.raises(GarminConnectConnectionError, match="garmin-mcp-auth"):
             routing.client.put("connectapi", "/x", json={})
 
+    def test_routing_proxy_exposes_per_user_client_attribute(self, data_dir):
+        users.add_user("alice")
+        manager = UserClientManager(
+            users.UserStore(),
+            client_factory=_factory([]),
+            proxy_factory=lambda client: client,
+        )
+        routing = RoutingGarminProxy(
+            default_client=FakeClient("legacy"), manager=manager
+        )
+
+        with _authenticated_as("alice"):
+            assert routing.client.connectapi("/x") == {"ok": "alice"}
+        assert routing.client.connectapi("/x") == {"ok": "legacy"}
+
     def test_can_accept_manager_as_single_argument(self, data_dir):
         users.add_user("alice")
         manager = UserClientManager(
@@ -530,6 +545,70 @@ class TestUserClientManager:
         with pytest.raises(GarminConnectConnectionError) as exc:
             proxy.client.put("connectapi", "/x", json={})
         assert "garmin-mcp auth alice" in str(exc.value)
+
+    def test_proxy_call_lock_serializes_per_user_only(self, data_dir):
+        users.add_user("alice")
+        users.add_user("bob")
+        alice_started = threading.Event()
+        alice_second_started = threading.Event()
+        release_alice = threading.Event()
+        entries = {"alice": 0, "bob": 0}
+        entries_lock = threading.Lock()
+
+        def factory(username, is_cn):
+            client = FakeClient(username, is_cn)
+            if username == "alice":
+
+                def slow():
+                    with entries_lock:
+                        entries["alice"] += 1
+                        n = entries["alice"]
+                    if n == 1:
+                        alice_started.set()
+                    else:
+                        alice_second_started.set()
+                    release_alice.wait(5)
+                    return n
+
+                client.slow = slow
+            else:
+
+                def slow():
+                    with entries_lock:
+                        entries["bob"] += 1
+                    return "bob-done"
+
+                client.slow = slow
+            return client
+
+        manager = UserClientManager(users.UserStore(), client_factory=factory)
+        alice = manager.get_client("alice")
+        bob = manager.get_client("bob")
+        results = {}
+
+        first = threading.Thread(
+            target=lambda: results.setdefault("first", alice.slow())
+        )
+        first.start()
+        try:
+            assert alice_started.wait(5), "first alice call did not start"
+            second = threading.Thread(
+                target=lambda: results.setdefault("second", alice.slow())
+            )
+            second.start()
+            time.sleep(0.05)
+            assert bob.slow() == "bob-done"
+            assert not alice_second_started.is_set()
+        finally:
+            release_alice.set()
+            first.join(5)
+            if "second" in locals():
+                second.join(5)
+
+        assert not first.is_alive()
+        assert "second" in locals() and not second.is_alive()
+        assert sorted(str(v) for v in results.values()) == ["1", "2"]
+        assert entries == {"alice": 2, "bob": 1}
 
     def test_proxy_preserves_call_timeout(self, data_dir, monkeypatch):
         users.add_user("alice")
