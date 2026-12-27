@@ -190,31 +190,49 @@ class _GarminProxy:
         ),
     }
 
-    def __init__(self, client, timeout=None):
+    def __init__(self, client, timeout=None, username=None, lock=None):
         self._client = client
         self._timeout = _resolve_call_timeout() if timeout is None else timeout
+        self._username = username
+        self._lock = lock
+
+    def _auth_hint(self):
+        if self._username:
+            return f"Run 'garmin-mcp auth {self._username}' to refresh your tokens."
+        return self._MESSAGES[GarminConnectAuthenticationError][1]
 
     def __getattr__(self, name):
         attr = getattr(self._client, name)
         if name == "client":
             # Direct HTTP writes must share runtime hints and the call bound.
-            return _GarminProxy(attr, timeout=self._timeout)
+            return _GarminProxy(
+                attr,
+                timeout=self._timeout,
+                username=self._username,
+                lock=self._lock,
+            )
         if not callable(attr):
             return attr
 
         def _invoke(*args, **kwargs):
             try:
-                return attr(*args, **kwargs)
+                if self._lock is None:
+                    return attr(*args, **kwargs)
+                with self._lock:
+                    return attr(*args, **kwargs)
             except tuple(self._MESSAGES) as exc:
                 for exc_type, messages in self._MESSAGES.items():
                     if isinstance(exc, exc_type):
                         prefix, hint = messages
                         break
+                if isinstance(exc, GarminConnectAuthenticationError):
+                    hint = self._auth_hint()
                 # garminconnect 0.3.2 wraps every API HTTP failure as a
                 # ConnectionError, with status only in its message.
                 status, _ = _upstream(exc)
                 if status == 401:
-                    prefix, hint = self._MESSAGES[GarminConnectAuthenticationError]
+                    prefix = self._MESSAGES[GarminConnectAuthenticationError][0]
+                    hint = self._auth_hint()
                 elif status == 429:
                     prefix, hint = self._MESSAGES[GarminConnectTooManyRequestsError]
                 elif status is not None and 400 <= status < 500:
@@ -260,6 +278,11 @@ class _GarminProxy:
             return outcome.get("value")
 
         return _call
+
+
+# Imported after _GarminProxy is defined so user_clients can import it
+# directly without a circular-import failure during package initialization.
+from garmin_mcp import user_clients  # noqa: E402
 
 
 class _ThreadFilteredStream:
@@ -353,6 +376,11 @@ class _PendingGarminClient:
         self._client = None
         self._login_error = None
 
+    def fail(self, error):
+        """Mark login as failed immediately without starting a login thread."""
+        self._login_error = error
+        self._ready.set()
+
     def start(self, login_fn):
         """Run ``login_fn`` on a background daemon thread; store its outcome."""
 
@@ -428,6 +456,28 @@ def _readiness(pending_client) -> tuple[int, dict]:
     """
     state = pending_client.login_state()
     return (200 if state == "ready" else 503), {"status": state}
+
+
+def _multi_user_readiness(store) -> tuple[int, dict]:
+    """(HTTP status, JSON body) for ``GET /readyz`` in multi-user HTTP mode.
+
+    Ready as soon as users.json loads; per-user token errors surface on that
+    user's tool calls instead of blocking readiness for everyone. A malformed
+    users.json changed on disk yields 503 with the parse error.
+    """
+    try:
+        store.reload_if_changed()
+    except ValueError as exc:
+        return 503, {
+            "status": "failed",
+            "mode": "multi-user",
+            "error": str(exc),
+        }
+    return 200, {
+        "status": "ready",
+        "mode": "multi-user",
+        "users": len(store.snapshot()),
+    }
 
 
 def _parse_transport_config() -> tuple[str, str, int]:
@@ -769,7 +819,6 @@ def main():
     #   GARMIN_MCP_PORT      - bind port for HTTP transports (default 8000)
     #   GARMIN_MCP_STATELESS_HTTP - true to run streamable-http without sessions
     try:
-        email, password = load_credentials()
         profile_tools = _resolve_tool_profile()
         enabled_tools, disabled_tools = _resolve_tool_filters()
         transport, http_host, http_port = _parse_transport_config()
@@ -778,15 +827,61 @@ def main():
         print(str(exc), file=sys.stderr)
         sys.exit(1)
 
-    # Start Garmin login in the background so it never blocks the MCP
+    # HTTP bearer auth and the multi-user mode decision happen before Garmin
+    # login: when users.json has users, each request logs into that user's
+    # account lazily and no env-account login runs at startup.
+    http_store = None
+    http_token = None
+    http_users_configured = False
+    http_auth_enabled = False
+    multi_user_http = False
+    if transport != "stdio":
+        try:
+            http_store = users.UserStore()
+            http_users_configured = bool(http_store.snapshot())
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        multi_user_http = http_users_configured
+        http_token = http_auth.resolve_http_token()
+        http_auth_enabled = http_auth.auth_is_configured(http_store, http_token)
+
+    # Legacy/stdio mode reads the env account at startup; multi-user HTTP
+    # ignores GARMIN_EMAIL/GARMIN_PASSWORD entirely.
+    if multi_user_http:
+        email, password = None, None
+    else:
+        try:
+            email, password = load_credentials()
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+
+    # Start legacy Garmin login in the background so it never blocks the MCP
     # handshake (issue #255). Tool calls block on it individually instead,
     # through _GarminProxy -> _PendingGarminClient, once they're actually
     # invoked. 90s comfortably covers a normal slow login while still
     # failing well before a client's own initialize timeout would matter
-    # again on a later call.
+    # again on a later call. Multi-user HTTP mode skips this env-account login.
     pending_client = _PendingGarminClient(timeout=90.0)
-    pending_client.start(lambda: init_api(email, password))
-    garmin_client = _GarminProxy(pending_client)
+    if multi_user_http:
+        pending_client.fail(
+            RuntimeError(
+                "No default Garmin account is configured in multi-user HTTP mode; "
+                "send a per-user API key."
+            )
+        )
+    else:
+        pending_client.start(lambda: init_api(email, password))
+
+    default_client = _GarminProxy(pending_client)
+    user_manager = (
+        user_clients.UserClientManager(http_store) if multi_user_http else None
+    )
+    garmin_client = user_clients.RoutingGarminProxy(
+        default_client=default_client,
+        manager=user_manager,
+    )
 
     # Configure all modules with the Garmin client
     activity_management.configure(garmin_client)
@@ -805,19 +900,6 @@ def main():
     courses.configure(garmin_client)
     activity_analysis.configure(garmin_client)
     calendar_events.configure(garmin_client)
-
-    # HTTP bearer auth is wired through MCP SDK resource-server auth for network
-    # transports only. Configured users take precedence over the legacy shared
-    # token; with neither, the HTTP endpoint stays open (fine on loopback).
-    http_store = None
-    http_token = None
-    http_users_configured = False
-    http_auth_enabled = False
-    if transport != "stdio":
-        http_store = users.UserStore()
-        http_users_configured = bool(http_store.snapshot())
-        http_token = http_auth.resolve_http_token()
-        http_auth_enabled = http_auth.auth_is_configured(http_store, http_token)
 
     # Create the MCP app, wrapped so the env-var filter can drop tools.
     # MCP v2 receives HTTP transport options at run time, not construction.
@@ -904,10 +986,14 @@ def main():
         async def healthz(_request: "Request") -> "PlainTextResponse":
             return PlainTextResponse("ok")
 
-        # Readiness: Garmin login has succeeded, tool calls can work.
+        # Readiness: legacy mode waits for the background Garmin login;
+        # multi-user mode is ready once users.json loads.
         @fastmcp.custom_route("/readyz", methods=["GET"])
         async def readyz(_request: "Request") -> "JSONResponse":
-            status_code, body = _readiness(pending_client)
+            if multi_user_http:
+                status_code, body = _multi_user_readiness(http_store)
+            else:
+                status_code, body = _readiness(pending_client)
             return JSONResponse(body, status_code=status_code)
 
         # With auth enabled the SDK protects the MCP routes while custom routes
@@ -915,9 +1001,11 @@ def main():
         # endpoint is open, which is fine on loopback and dangerous anywhere else.
         if http_auth_enabled:
             if http_users_configured:
+                user_count = len(http_store.snapshot()) if http_store is not None else 0
                 print(
-                    "HTTP requests must send 'Authorization: Bearer <key>' (a user API key); "
-                    "/healthz and /readyz stay open.",
+                    f"Multi-user HTTP mode: {user_count} user(s) configured; "
+                    "HTTP requests must send 'Authorization: Bearer <key>' "
+                    "(a per-user API key); /healthz and /readyz stay open.",
                     file=sys.stderr,
                 )
             else:

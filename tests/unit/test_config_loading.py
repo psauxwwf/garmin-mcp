@@ -22,7 +22,7 @@ SRC_DIR = Path(garmin_mcp.__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def clean_env(monkeypatch):
+def clean_env(monkeypatch, tmp_path):
     for name in (
         "GARMIN_EMAIL",
         "GARMIN_EMAIL_FILE",
@@ -31,10 +31,13 @@ def clean_env(monkeypatch):
         "GARMIN_MCP_TRANSPORT",
         "GARMIN_MCP_HOST",
         "GARMIN_MCP_PORT",
+        "GARMIN_MCP_HTTP_TOKEN",
+        "GARMIN_MCP_STATELESS_HTTP",
         "GARMIN_ENABLED_TOOLS",
         "GARMIN_DISABLED_TOOLS",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
 
 
 def test_importing_the_package_has_no_credential_side_effects(tmp_path):
@@ -130,6 +133,25 @@ def test_main_passes_credentials_read_at_startup(clean_env, monkeypatch, tmp_pat
 
     assert called.wait(timeout=10), "init_api was never called"
     assert seen == {"email": "me@example.com", "password": "hunter2"}
+
+
+def test_main_multi_user_http_does_not_read_legacy_credentials(
+    clean_env, monkeypatch, tmp_path
+):
+    from garmin_mcp import users
+
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "multi"))
+    users.add_user("alice")
+    monkeypatch.setenv("GARMIN_MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("GARMIN_EMAIL", "legacy@example.com")
+    monkeypatch.setenv("GARMIN_EMAIL_FILE", str(tmp_path / "missing"))
+    init_api = Mock()
+    monkeypatch.setattr(garmin_mcp, "init_api", init_api)
+    monkeypatch.setattr(FastMCP, "run", lambda _self, **_kwargs: None)
+
+    garmin_mcp.main()
+
+    init_api.assert_not_called()
 
 
 @patch("garmin_mcp.is_interactive_terminal", return_value=False)
