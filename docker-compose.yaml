@@ -56,7 +56,7 @@ services:
       - "${GARMIN_MCP_BIND_ADDR:-0.0.0.0}:${GARMIN_MCP_HOST_PORT:-8000}:8000/tcp"
 
     networks:
-      - garmin-mcp
+      zver:
 
     restart: unless-stopped
     # Matches the unprivileged `garmin` user created in the Dockerfile (uid/gid
@@ -84,18 +84,13 @@ services:
 # Legacy single-user interactive login / MFA:
 #   docker compose run --rm garmin-mcp auth
 #
-# To join an existing Docker network (for example the zver stack) instead of
-# creating a local one, replace the networks section with:
-#   networks:
-#     zver:
-#       name: zver
-#       external: true
-# and use `networks: [zver]` in the service.
-
 networks:
-  garmin-mcp:
-    name: garmin-mcp
+  zver:
+    name: zver
     driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "true"
+      com.docker.network.bridge.name: br-zver
 
 # Optional file-based secrets (uncomment the service secrets/env lines too):
 # secrets:
