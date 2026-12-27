@@ -16,8 +16,9 @@ Nuitka's cache is retained by the Docker BuildKit builder between builds, subjec
 to BuildKit cache cleanup. The runtime `Dockerfile` copies the prebuilt
 `dist/garmin-mcp` into `debian:13-slim` (no Python install in the image); run
 `task build` before `docker compose build` / `docker compose up --build` with
-`docker-compose.yaml`. Compose serves plain HTTP on `127.0.0.1:8000` behind
-a reverse proxy that terminates TLS; direct TLS in the container is optional
+`docker-compose.yaml`. Compose serves plain HTTP on container port 80,
+published on `127.0.0.1:8000`, behind a reverse proxy that terminates TLS;
+direct TLS in the container is optional
 and disabled by default (`GARMIN_MCP_SSL_CERTFILE`/`GARMIN_MCP_SSL_KEYFILE`,
 `./store/certs`); see the certbot command in the `docker-compose.yaml` comment.
 `task release VERSION=v1.2.3` publishes the existing Linux binary via GitHub

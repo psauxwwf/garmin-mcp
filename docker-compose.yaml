@@ -6,13 +6,14 @@
 # then:
 #   docker compose up -d --build
 #
-# The service serves plain HTTP on port 8000, published only on 127.0.0.1.
-# A reverse proxy on this host terminates TLS and forwards to 127.0.0.1:8000
-# (or reaches garmin-mcp:8000 over the shared zver network).
+# The service serves plain HTTP on port 80 inside the container, published on
+# 127.0.0.1:8000 by default. A reverse proxy on this host terminates TLS and
+# forwards to 127.0.0.1:8000 (or reaches garmin-mcp:80 over the shared
+# garmin-mcp network).
 #
 # Direct TLS inside the container is optional and disabled by default. To
 # enable it, uncomment the SSL env vars and ./store/certs volume below and
-# switch the healthcheck URL to https://127.0.0.1:8000/healthz.
+# switch the healthcheck URL to https://127.0.0.1:80/healthz.
 #
 # Certbot (optional, for direct TLS or for the reverse proxy; certbot.timer
 # renews it automatically; run from the repo root, adjust the domain):
@@ -46,9 +47,9 @@ services:
       GARMIN_MCP_DATA_DIR: /data
       GARMIN_MCP_TRANSPORT: streamable-http
       # Must bind 0.0.0.0 inside the container so the published port and the
-      # zver network can reach it (host exposure is limited by ports: below).
+      # garmin-mcp network can reach it (host exposure is limited by ports: below).
       GARMIN_MCP_HOST: 0.0.0.0
-      GARMIN_MCP_PORT: "8000"
+      GARMIN_MCP_PORT: "80"
       # Stateless HTTP avoids binding MCP sessions to a single worker/key and
       # is recommended for long-lived remote deployments.
       GARMIN_MCP_STATELESS_HTTP: "${GARMIN_MCP_STATELESS_HTTP:-true}"
@@ -57,14 +58,14 @@ services:
       # reverse proxy). Uncomment both and the ./store/certs volume to enable.
       # GARMIN_MCP_SSL_CERTFILE: "/certs/fullchain.pem"
       # GARMIN_MCP_SSL_KEYFILE: "/certs/privkey.pem"
-    # Publish the HTTP MCP endpoint on localhost for the reverse proxy.
+      # Publish the HTTP MCP endpoint on localhost for the reverse proxy.
     ports:
-      - '${GARMIN_MCP_BIND_ADDR:-127.0.0.1}:${GARMIN_MCP_HOST_PORT:-8000}:8000/tcp'
+      - '${GARMIN_MCP_BIND_ADDR:-127.0.0.1}:${GARMIN_MCP_HOST_PORT:-8000}:80/tcp'
     networks:
-      zver:
+      garmin-mcp:
     restart: unless-stopped
     healthcheck:
-      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz" ]
+      test: [ "CMD", "curl", "-fsS", "http://127.0.0.1:80/healthz" ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -85,9 +86,9 @@ services:
 #   docker compose run --rm garmin-mcp user remove alice
 
 networks:
-  zver:
-    name: zver
+  garmin-mcp:
+    name: garmin-mcp
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "true"
-      com.docker.network.bridge.name: br-zver
+      com.docker.network.bridge.name: br-garmin-mcp

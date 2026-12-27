@@ -1050,7 +1050,7 @@ The image runs the prebuilt Nuitka executable (`dist/garmin-mcp`) on
 binary once before building the image. The container always uses the multi-user
 HTTP layout: credentials are stored per user in `GARMIN_MCP_DATA_DIR` (`/data`)
 and every request authenticates with a per-user API key. By default the
-container serves plain HTTP on port 8000, published on `127.0.0.1:8000` for a
+container serves plain HTTP on port 80, published on `127.0.0.1:8000` for a
 reverse proxy that terminates TLS. Direct TLS inside the container is optional
 and disabled by default (enable it with `GARMIN_MCP_SSL_CERTFILE` and
 `GARMIN_MCP_SSL_KEYFILE`, mounting `./store/certs` at `/certs`).
@@ -1139,9 +1139,10 @@ docker run --rm -it \
 docker run -d --name garmin-mcp \
   -e GARMIN_MCP_TRANSPORT=streamable-http \
   -e GARMIN_MCP_HOST=0.0.0.0 \
+  -e GARMIN_MCP_PORT=80 \
   -e GARMIN_MCP_DATA_DIR=/data \
   -e GARMIN_MCP_STATELESS_HTTP=true \
-  -p 127.0.0.1:8000:8000 \
+  -p 127.0.0.1:8000:80 \
   -v "$PWD/store/garmin-mcp-data:/data" \
   garmin-mcp
 ```

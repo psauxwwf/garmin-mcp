@@ -43,8 +43,8 @@ RUN useradd --uid 1000 --user-group --create-home --home-dir /home/garmin \
 USER garmin
 
 # The binary defaults to stdio; set GARMIN_MCP_TRANSPORT=streamable-http to
-# serve MCP over HTTP (docker-compose.yaml does this by default).
-EXPOSE 8000
+# serve MCP over HTTP (docker-compose.yaml does this by default on port 80).
+EXPOSE 80
 
 ENTRYPOINT ["/usr/local/bin/garmin-mcp"]
 CMD ["serve"]
