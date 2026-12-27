@@ -28,6 +28,7 @@ build/
 secrets/
 .garminconnect/
 .garminconnect_base64
+store/
 
 # Editor / OS cruft
 .DS_Store

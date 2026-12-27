@@ -44,9 +44,11 @@ services:
 
     volumes:
       # Legacy single-user Garmin OAuth tokens (~/.garminconnect).
-      - garmin-tokens:/home/garmin/.garminconnect
+      # Host directories are owned by the host user; match uid/gid with
+      # GARMIN_UID/GARMIN_GID if they differ from 1000 (see `user:` below).
+      - ./store/garmin-tokens:/home/garmin/.garminconnect
       # Multi-user data dir (users.json + per-user tokens and FIT configs).
-      - garmin-mcp-data:/data
+      - ./store/garmin-mcp-data:/data
 
     # Publish the HTTP MCP endpoint. Default listens on 0.0.0.0; set
     # GARMIN_MCP_BIND_ADDR=127.0.0.1 to keep it behind a local reverse proxy.
@@ -76,7 +78,7 @@ services:
     #   - garmin_email
     #   - garmin_password
 
-# Multi-user setup with the same data volume (run after `task build`):
+# Multi-user setup with the same data dir (run after `task build`):
 #   docker compose run --rm garmin-mcp user add alice
 #   docker compose run --rm garmin-mcp auth alice
 # Legacy single-user interactive login / MFA:
@@ -89,12 +91,6 @@ services:
 #       name: zver
 #       external: true
 # and use `networks: [zver]` in the service.
-
-volumes:
-  garmin-tokens:
-    driver: local
-  garmin-mcp-data:
-    driver: local
 
 networks:
   garmin-mcp:

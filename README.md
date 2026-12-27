@@ -1075,8 +1075,10 @@ docker compose up -d --build
 docker compose logs -f garmin-mcp
 ```
 
-For multi-user mode, mount the `garmin-mcp-data` volume (already in
-`docker-compose.yaml` at `/data`) and manage users:
+Compose bind-mounts all persistent data from `./store`:
+`./store/garmin-tokens` → `/home/garmin/.garminconnect` (legacy tokens) and
+`./store/garmin-mcp-data` → `/data` (multi-user data dir). For multi-user mode,
+manage users with:
 
 ```bash
 docker compose run --rm garmin-mcp user add alice
@@ -1096,12 +1098,12 @@ docker build -t garmin-mcp .
 docker run -it \
   -e GARMIN_EMAIL="your_email@example.com" \
   -e GARMIN_PASSWORD="your_password" \
-  -v garmin-tokens:/home/garmin/.garminconnect \
+  -v "$PWD/store/garmin-tokens:/home/garmin/.garminconnect" \
   garmin-mcp
 
-# Authenticate interactively (including MFA) with the persistent volume
+# Authenticate interactively (including MFA) with the persistent host dir
 docker run -it --rm \
-  -v garmin-tokens:/home/garmin/.garminconnect \
+  -v "$PWD/store/garmin-tokens:/home/garmin/.garminconnect" \
   garmin-mcp auth
 ```
 
@@ -1147,7 +1149,7 @@ docker compose up -d
 
 If you have multi-factor authentication (MFA) enabled on your Garmin account:
 
-1. Run the authentication CLI with the service's token volume:
+1. Run the authentication CLI with the service's token directory:
 
 ```bash
 docker compose run --rm garmin-mcp auth
@@ -1160,7 +1162,7 @@ Garmin Connect MFA required. Please check your email/phone for the code.
 Enter MFA code: 123456
 ```
 
-3. The OAuth tokens will be saved to the Docker volume (`garmin-tokens`), so you won't need to re-authenticate on subsequent runs.
+3. The OAuth tokens will be saved to `./store/garmin-tokens` on the host, so you won't need to re-authenticate on subsequent runs.
 
 4. After MFA setup, you can run the container normally:
 
@@ -1168,23 +1170,26 @@ Enter MFA code: 123456
 docker compose up -d
 ```
 
-#### Docker Volume Management
+#### Docker Data Directory Management
 
-The OAuth tokens are stored in a persistent Docker volume to avoid re-authentication:
+All persistent data is bind-mounted from `./store` on the host, so it is easy to
+back up and inspect. The directories are owned by the container's uid/gid 1000
+by default; set `GARMIN_UID`/`GARMIN_GID` if your host user differs.
 
 ```bash
-# List volumes
-docker volume ls
+# Legacy single-user OAuth tokens (~/.garminconnect in the container)
+ls -la store/garmin-tokens
 
-# Inspect the tokens volume
-docker volume inspect garmin_mcp_garmin-tokens
+# Multi-user data: users.json and users/<name>/garmin_tokens.json
+ls -la store/garmin-mcp-data
 
-# Remove the volume (will require re-authentication)
-docker volume rm garmin_mcp_garmin-tokens
+# Remove legacy tokens (will require re-authentication)
+rm -rf store/garmin-tokens/*
 ```
 
-For a shared multi-user HTTP deployment, mount a volume for `GARMIN_MCP_DATA_DIR`
-and create/authenticate users with `docker compose run`:
+For a shared multi-user HTTP deployment, use the mounted
+`./store/garmin-mcp-data` directory (`GARMIN_MCP_DATA_DIR=/data`) and
+create/authenticate users with `docker compose run`:
 
 ```bash
 docker compose run --rm garmin-mcp user add alice

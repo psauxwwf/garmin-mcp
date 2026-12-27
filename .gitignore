@@ -24,3 +24,8 @@ playground/*
 scratch/*
 tests/fixtures/captured/*
 !tests/fixtures/captured/poc_walk_run.json
+
+# Docker bind-mounted data (tokens, users, FIT configs)
+store/**
+!store/**/
+!store/**/.gitkeep
