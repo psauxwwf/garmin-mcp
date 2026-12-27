@@ -1,10 +1,10 @@
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/taxuspt-garmin-mcp-badge.png)](https://mseep.ai/app/taxuspt-garmin-mcp)
-
 # Garmin MCP Server
 
-This Model Context Protocol (MCP) server connects to Garmin Connect and exposes your fitness and health data to Claude and other MCP-compatible clients.
+A personal MCP server for Garmin Connect, maintained by [psauxwwf](https://github.com/psauxwwf). It connects to Garmin Connect and exposes your fitness and health data to Claude, opencode, and other MCP-compatible clients.
 
 Garmin's API is accessed via the awesome [python-garminconnect](https://github.com/cyberjunky/python-garminconnect) library.
+
+This version adds a multi-user HTTP server (per-user API keys and Garmin accounts), a Docker image based on a prebuilt Nuitka Linux executable, and runs on MCP SDK v2.
 
 ## Features
 
@@ -74,7 +74,7 @@ streams.
   files are refused rather than silently merged. Original FIT does not reflect
   all later Garmin Connect edits.
 
-This is a read-only extraction from #295: no authentication or dependency changes,
+This is a read-only extraction: no authentication or dependency changes,
 threshold inference, physiology database, training-plan writes, GPS export, raw
 field aliases or sensor-health analysis. Use `get_activity_fit_messages` for the
 raw message view; the resampling tool does not replace it.
@@ -145,7 +145,7 @@ Some endpoints are not implemented due to performance or complexity consideratio
   stderr. There is no undo.
 - Internal/Auth methods: `login()`, `resume_login()`, `connectapi()`, `download()` - Handled automatically by the library.
 
-If you need any of these endpoints, please [open an issue](https://github.com/Taxuspt/garmin_mcp/issues).
+If you need any of these endpoints, please open an issue in [psauxwwf/garmin-mcp](https://github.com/psauxwwf/garmin-mcp/issues).
 
 ## Tool Filtering
 
@@ -467,7 +467,8 @@ coexisting custom range, so the upload tools reject that ambiguous shape.
 For development, install [Task](https://taskfile.dev/), then use `task sync`,
 `task run`, `task test`, and `task typecheck`. Use `task auth` to authenticate.
 The existing codebase still has type-checking findings. Run `task --list` for
-all available tasks.
+all available tasks. The repository lives at
+<https://github.com/psauxwwf/garmin-mcp>.
 
 ### Quick Start for MCP Clients
 
@@ -486,7 +487,7 @@ Before adding the server to your MCP client, authenticate once in your terminal:
 ```bash
 
 # Install and run authentication tool
-uvx --python 3.13 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth
+uvx --python 3.13 --from git+https://github.com/psauxwwf/garmin-mcp garmin-mcp-auth
 
 # You'll be prompted for:
 # - Email (or set GARMIN_EMAIL env var)
@@ -527,7 +528,7 @@ Add to your Claude Desktop MCP settings **WITHOUT** credentials:
         "--python",
         "3.13",
         "--from",
-        "git+https://github.com/Taxuspt/garmin_mcp",
+        "git+https://github.com/psauxwwf/garmin-mcp",
         "garmin-mcp"
       ]
     }
@@ -574,14 +575,14 @@ is equivalent.
   "mcpServers": {
     "garmin-alice": {
       "command": "uvx",
-      "args": ["--python", "3.13", "--from", "git+https://github.com/Taxuspt/garmin_mcp", "garmin-mcp"],
+      "args": ["--python", "3.13", "--from", "git+https://github.com/psauxwwf/garmin-mcp", "garmin-mcp"],
       "env": {
         "GARMINTOKENS": "${HOME}/.garminconnect-alice"
       }
     },
     "garmin-bob": {
       "command": "uvx",
-      "args": ["--python", "3.13", "--from", "git+https://github.com/Taxuspt/garmin_mcp", "garmin-mcp"],
+      "args": ["--python", "3.13", "--from", "git+https://github.com/psauxwwf/garmin-mcp", "garmin-mcp"],
       "env": {
         "GARMINTOKENS": "${HOME}/.garminconnect-bob"
       }
@@ -867,7 +868,7 @@ For Claude Desktop, add `GARMIN_IS_CN` to the `env` section:
         "--python",
         "3.13",
         "--from",
-        "git+https://github.com/Taxuspt/garmin_mcp",
+        "git+https://github.com/psauxwwf/garmin-mcp",
         "garmin-mcp"
       ],
       "env": {
@@ -914,7 +915,7 @@ You have two options to run the MCP locally with Claude.
         "--python",
         "3.13",
         "--from",
-        "git+https://github.com/Taxuspt/garmin_mcp",
+        "git+https://github.com/psauxwwf/garmin-mcp",
         "garmin-mcp"
       ],
       "env": {
@@ -941,7 +942,7 @@ You might have to add the full path to `uvx` you can check the full path with `w
       "command": "uv",
       "args": [
         "--directory",
-        "<full path to your local repository>/garmin_mcp",
+        "<full path to your local repository>/garmin-mcp",
         "run",
         "garmin-mcp"
       ]
@@ -959,7 +960,7 @@ Codex uses TOML for MCP server configuration. Add one of the following entries t
 You can also ask your MCP-capable client to set this up for you. For example:
 
 ```text
-Install the Garmin MCP server from https://github.com/Taxuspt/garmin_mcp, authenticate with garmin-mcp-auth, and add it to my MCP configuration without storing my Garmin email or password.
+Install the Garmin MCP server from https://github.com/psauxwwf/garmin-mcp, authenticate with garmin-mcp-auth, and add it to my MCP configuration without storing my Garmin email or password.
 ```
 
 #### Directly from GitHub without cloning the repo
@@ -971,7 +972,7 @@ args = [
   "--python",
   "3.13",
   "--from",
-  "git+https://github.com/Taxuspt/garmin_mcp",
+  "git+https://github.com/psauxwwf/garmin-mcp",
   "garmin-mcp"
 ]
 ```
@@ -983,7 +984,7 @@ args = [
 command = "uv"
 args = [
   "--directory",
-  "/full/path/to/garmin_mcp",
+  "/full/path/to/garmin-mcp",
   "run",
   "garmin-mcp"
 ]
@@ -993,48 +994,52 @@ Restart your MCP client after saving the file.
 
 ### With opencode
 
-[opencode](https://opencode.ai) auto-loads a project-level `opencode.json` when launched from a repository root, so contributors who clone this repo get the Garmin MCP wired up against the local source with no extra config.
+[opencode](https://opencode.ai) auto-loads a project-level `opencode.json` when launched from a repository root.
 
 #### From a clone of this repository (recommended for development)
 
-This repo ships an [`opencode.json`](./opencode.json) that runs the MCP via `uv run garmin-mcp`, so it always tracks the working tree.
+This repo ships an [`opencode.json`](./opencode.json) that runs the locally built binary `./dist/garmin-mcp serve`. Build the executable first (requires Docker and Buildx; see [Build a Linux executable](#build-a-linux-executable)):
 
 ```bash
-git clone https://github.com/Taxuspt/garmin_mcp.git
-cd garmin_mcp
-uv sync                # install dependencies
-garmin-mcp-auth        # one-time Garmin login (skip if ~/.garminconnect already exists)
-opencode               # launches with the garmin MCP attached
+git clone https://github.com/psauxwwf/garmin-mcp.git
+cd garmin-mcp
+task build             # builds dist/garmin-mcp
+uv sync                # install dependencies for development
+garmin-mcp auth        # one-time Garmin login (or: task auth)
+opencode               # launches with the GARMIN MCP attached
 ```
+
+If you prefer to run from source instead of the compiled binary, replace `command` in `opencode.json` with `["uv", "run", "garmin-mcp"]`.
 
 Verify the server is connected:
 
 ```bash
 opencode mcp list
-# ●  ✓ garmin   connected
-#       uv run garmin-mcp
+# ✓ GARMIN   connected
+#       ./dist/garmin-mcp serve
 ```
 
 #### From any other directory (GitHub install)
 
-Add the server to your global opencode config at `~/.config/opencode/opencode.json` after running `garmin-mcp-auth`:
+Add the server to your global opencode config at `~/.config/opencode/opencode.json` after running `garmin-mcp auth`:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "garmin": {
-      "type": "local",
-      "command": [
-        "uvx",
-        "--python",
-        "3.13",
-        "--from",
-        "git+https://github.com/Taxuspt/garmin_mcp",
-        "garmin-mcp"
-      ],
-      "enabled": true,
-      "timeout": 30000
+    "servers": {
+      "garmin": {
+        "type": "local",
+        "command": [
+          "uvx",
+          "--python",
+          "3.13",
+          "--from",
+          "git+https://github.com/psauxwwf/garmin-mcp",
+          "garmin-mcp"
+        ],
+        "pool": false
+      }
     }
   }
 }
@@ -1054,6 +1059,12 @@ container serves plain HTTP on port 80, published on `127.0.0.1:8000` for a
 reverse proxy that terminates TLS. Direct TLS inside the container is optional
 and disabled by default (enable it with `GARMIN_MCP_SSL_CERTFILE` and
 `GARMIN_MCP_SSL_KEYFILE`, mounting `./store/certs` at `/certs`).
+
+The repository's `docker-compose.yaml` builds/uses the image
+`ghcr.io/psauxwwf/garmin-mcp:latest` and attaches the container to the shared
+`garmin-mcp` bridge network. An optional git-ignored
+`docker-compose.override.yaml` can override the published address/port or
+network membership for a particular host.
 
 #### Optional TLS Certificates with Certbot
 
@@ -1256,7 +1267,7 @@ which uvx
         "--python",
         "3.13",
         "--from",
-        "git+https://github.com/Taxuspt/garmin_mcp",
+        "git+https://github.com/psauxwwf/garmin-mcp",
         "garmin-mcp"
       ]
     }
@@ -1266,7 +1277,7 @@ which uvx
 
 ### Windows: Smart App Control blocks `uv` / `uvx`
 
-On Windows 11 with **Smart App Control** enabled, `uv.exe` / `uvx.exe` may be blocked when launching Garmin_MCP — including when `uv` tries to load an unsigned `garmin-mcp.exe` from a local `.venv`.
+On Windows 11 with **Smart App Control** enabled, `uv.exe` / `uvx.exe` may be blocked when launching garmin-mcp — including when `uv` tries to load an unsigned `garmin-mcp.exe` from a local `.venv`.
 
 This is **not** the same as Microsoft Defender Antivirus quarantine. Smart App Control is under:
 
@@ -1358,7 +1369,7 @@ chmod 600 ~/.garmin_email ~/.garmin_password
 
 # Run the authentication CLI before starting the server
 GARMIN_EMAIL_FILE=~/.garmin_email GARMIN_PASSWORD_FILE=~/.garmin_password \
-  uvx --python 3.13 --from git+https://github.com/Taxuspt/garmin_mcp garmin-mcp-auth
+  uvx --python 3.13 --from git+https://github.com/psauxwwf/garmin-mcp garmin-mcp-auth
 
 # Enter MFA code when prompted
 # Tokens will be saved automatically
@@ -1376,7 +1387,7 @@ After initial authentication, configure Claude Desktop **without** credentials (
         "--python",
         "3.13",
         "--from",
-        "git+https://github.com/Taxuspt/garmin_mcp",
+        "git+https://github.com/psauxwwf/garmin-mcp",
         "garmin-mcp"
       ]
     }
@@ -1427,12 +1438,34 @@ for other garminconnect-based tools; the server does not read it.
 
 ## Testing
 
-This project includes comprehensive tests for all MCP tools. **All tests are currently passing (100%)**.
+This project includes comprehensive tests for all MCP tools.
 
 ### Running Tests
 
+Use the Taskfile shortcuts:
+
 ```bash
-# Run unit and integration tests (default - uses mocked Garmin API, e2e tests are deselected)
+# Run unit and integration tests (offline, mocked Garmin API)
+task test
+
+# Run a specific test module or pass pytest args
+task test:file -- tests/integration/test_health_wellness_tools.py -v
+
+# Run end-to-end tests against a real Garmin account (may create/delete
+# foods, food logs and workouts). Run only when explicitly needed.
+task test:e2e
+
+# Run type checking
+task typecheck
+
+# Smoke-test the compiled Linux binary (requires task build first)
+task test:binary
+```
+
+Or invoke pytest directly:
+
+```bash
+# Run unit and integration tests (e2e tests are deselected by default)
 uv run pytest
 
 # Run only the integration tests
@@ -1444,8 +1477,7 @@ uv run pytest tests/integration/ -v
 # Run a specific test module
 uv run pytest tests/integration/test_health_wellness_tools.py -v
 
-# Run end-to-end tests (requires real Garmin credentials).
-# Some of these create and delete foods, food logs and workouts in your account.
+# Run end-to-end tests
 uv run pytest tests/e2e/ -m e2e -v
 ```
 
@@ -1458,7 +1490,7 @@ uv run pytest tests/e2e/ -m e2e -v
 
 ## Reinstalling from local path
 
-From the root of your local checkout or fork:
+From the root of your local checkout:
 
 ```bash
 uv tool install --python 3.13 --force .
