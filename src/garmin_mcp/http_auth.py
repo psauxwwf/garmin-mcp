@@ -93,7 +93,13 @@ class GarminTokenVerifier(TokenVerifier):
         if not token or not token.strip():
             return None
 
-        self._store.reload_if_changed()
+        try:
+            self._store.reload_if_changed()
+        except ValueError:
+            # A corrupt/unreadable users.json changed on disk must deny access
+            # with a normal 401 instead of surfacing an unhandled 500; /readyz
+            # reports the parse error separately.
+            return None
 
         if self._store.snapshot():
             username = self._store.find_by_key(token)

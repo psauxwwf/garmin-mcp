@@ -249,7 +249,9 @@ def test_main_legacy_http_keeps_login_readiness_payload(monkeypatch, tmp_path):
 
     proxy = activity_management.garmin_client
     assert isinstance(proxy, user_clients.RoutingGarminProxy)
-    assert proxy.manager is None
+    # HTTP transports always have a manager so a hot-added user routes to its
+    # own client; with no users the legacy login/readiness payload is unchanged.
+    assert proxy.manager is not None
     with TestClient(built["app"]) as client:
         ready = client.get("/readyz")
     assert ready.status_code in (200, 503)

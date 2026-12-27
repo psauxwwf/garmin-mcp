@@ -480,6 +480,27 @@ def _multi_user_readiness(store) -> tuple[int, dict]:
     }
 
 
+def _http_readiness(store, multi_user_http: bool, pending_client) -> tuple[int, dict]:
+    """Readiness for an HTTP server that may gain its first user after startup.
+
+    A server started in legacy mode keeps its legacy login readiness until a
+    user appears in users.json (hot-add via ``garmin-mcp user add``), after
+    which it reports multi-user readiness. Servers started with users stay
+    multi-user even if every user is later removed.
+    """
+    if multi_user_http:
+        return _multi_user_readiness(store)
+    try:
+        store.reload_if_changed()
+    except ValueError:
+        # users.json appeared or was rewritten and is unreadable: report the
+        # parse error as a failed multi-user readiness instead of legacy state.
+        return _multi_user_readiness(store)
+    if store.snapshot():
+        return _multi_user_readiness(store)
+    return _readiness(pending_client)
+
+
 def _parse_transport_config() -> tuple[str, str, int]:
     """Read and validate HTTP transport env vars. Raises ValueError on bad input."""
     transport = os.getenv("GARMIN_MCP_TRANSPORT", "stdio").strip().lower()
@@ -875,8 +896,12 @@ def main():
         pending_client.start(lambda: init_api(email, password))
 
     default_client = _GarminProxy(pending_client)
+    # Every HTTP transport gets a manager even when it starts in legacy mode:
+    # adding the first user with `garmin-mcp user add` on a running server then
+    # routes that user's requests to their own lazily created client. Real
+    # subjects use the manager; no token / "default" still uses default_client.
     user_manager = (
-        user_clients.UserClientManager(http_store) if multi_user_http else None
+        user_clients.UserClientManager(http_store) if http_store is not None else None
     )
     garmin_client = user_clients.RoutingGarminProxy(
         default_client=default_client,
@@ -987,13 +1012,13 @@ def main():
             return PlainTextResponse("ok")
 
         # Readiness: legacy mode waits for the background Garmin login;
-        # multi-user mode is ready once users.json loads.
+        # multi-user mode is ready once users.json loads. A legacy-started
+        # server switches to multi-user readiness after a hot-add.
         @fastmcp.custom_route("/readyz", methods=["GET"])
         async def readyz(_request: "Request") -> "JSONResponse":
-            if multi_user_http:
-                status_code, body = _multi_user_readiness(http_store)
-            else:
-                status_code, body = _readiness(pending_client)
+            status_code, body = _http_readiness(
+                http_store, multi_user_http, pending_client
+            )
             return JSONResponse(body, status_code=status_code)
 
         # With auth enabled the SDK protects the MCP routes while custom routes

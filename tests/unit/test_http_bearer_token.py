@@ -7,7 +7,7 @@ from mcp.server import MCPServer as FastMCP
 from starlette.testclient import TestClient
 
 import garmin_mcp
-from garmin_mcp import http_auth, users
+from garmin_mcp import activity_management, http_auth, user_clients, users
 
 TOKEN = "s3cret-token"
 
@@ -218,6 +218,97 @@ def test_no_warning_when_users_configured_even_without_legacy_token(http_env, ca
     assert "Authorization: Bearer" in err
 
 
+def test_hot_add_first_user_on_legacy_http_routes_to_user_client(http_env, capsys):
+    http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
+    app = _run_main_and_build(http_env, "streamable-http")
+    proxy = activity_management.garmin_client
+    assert isinstance(proxy, user_clients.RoutingGarminProxy)
+    assert proxy.manager is not None
+    assert proxy.manager.store.snapshot() == {}
+
+    alice_key = users.add_user("alice")
+    created = []
+
+    def factory(username, is_cn):
+        client = Mock()
+        client.login = Mock(return_value=(None, None))
+        client.get_full_name = Mock(return_value=username)
+        client.is_cn = is_cn
+        created.append(client)
+        return client
+
+    proxy.manager._client_factory = factory
+    proxy.manager._proxy_factory = lambda client, username: client
+
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.auth.provider import AccessToken
+
+    access_token = AccessToken(
+        token=alice_key, client_id="alice", subject="alice", scopes=[]
+    )
+    token = auth_context_var.set(AuthenticatedUser(access_token))
+    try:
+        assert proxy.get_full_name() == "alice"
+    finally:
+        auth_context_var.reset(token)
+
+    assert len(created) == 1
+    assert "alice" in proxy.manager._clients
+
+    with TestClient(app) as client:
+        added = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+        )
+        legacy = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+        ready = client.get("/readyz")
+
+    assert added.status_code != 401
+    assert legacy.status_code == 401
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready", "mode": "multi-user", "users": 1}
+    assert alice_key not in capsys.readouterr().err
+
+
+def test_key_rotation_and_removal_apply_immediately_to_http_keys(http_env):
+    alice_key = users.add_user("alice")
+    http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
+    app = _run_main_and_build(http_env, "streamable-http")
+
+    rotated_key = users.rotate_key("alice")
+    with TestClient(app) as client:
+        old = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {alice_key}"}
+        )
+        new = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {rotated_key}"}
+        )
+        assert old.status_code == 401
+        assert new.status_code != 401
+
+        users.remove_user("alice")
+        removed = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {rotated_key}"}
+        )
+        legacy_again = client.post(
+            "/mcp", json={}, headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+
+    assert removed.status_code == 401
+    assert legacy_again.status_code != 401
+
+
+def test_startup_messages_do_not_leak_plaintext_keys(http_env, capsys):
+    alice_key = users.add_user("alice")
+    _run_main_and_build(http_env, "streamable-http")
+
+    captured = capsys.readouterr()
+    assert alice_key not in captured.out
+    assert alice_key not in captured.err
+
+
 def test_stdio_ignores_the_token(http_env, capsys):
     http_env.setenv("GARMIN_MCP_HTTP_TOKEN", TOKEN)
     http_env.setenv("GARMIN_MCP_HOST", "0.0.0.0")
@@ -286,6 +377,16 @@ class TestGarminTokenVerifier:
         assert await verifier.verify_token(old_key) is None
         token = await verifier.verify_token(new_key)
         assert token is not None and token.subject == "alice"
+
+    async def test_corrupt_users_file_denies_token_instead_of_raising(self, http_env):
+        alice_key = users.add_user("alice")
+        verifier = http_auth.GarminTokenVerifier()
+        assert await verifier.verify_token(alice_key) is not None
+
+        with open(users.get_users_file(), "w", encoding="utf-8") as fh:
+            fh.write("{broken")
+
+        assert await verifier.verify_token(alice_key) is None
 
     async def test_legacy_token_without_users_returns_default(self, http_env):
         verifier = http_auth.GarminTokenVerifier(legacy_token=TOKEN)
