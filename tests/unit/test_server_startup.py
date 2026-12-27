@@ -1,11 +1,20 @@
 """Startup smoke tests for the packaged MCP server."""
 
 import asyncio
+import threading
 from unittest.mock import Mock
 
 import garmin_mcp
 import pytest
 from mcp.server import MCPServer as FastMCP
+from starlette.testclient import TestClient
+
+from garmin_mcp import activity_management, user_clients, users
+
+
+@pytest.fixture(autouse=True)
+def _isolate_data_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "garmin-mcp-data"))
 
 
 def test_main_registers_tools_and_starts_stdio(monkeypatch):
@@ -169,3 +178,124 @@ def test_main_rejects_unknown_tool_profile_before_garmin_initialization(
     assert "Unknown GARMIN_TOOL_PROFILE 'helth'" in err
     assert "Known profiles:" in err
     init_api.assert_not_called()
+
+
+def _http_env(monkeypatch, transport="streamable-http"):
+    for name in (
+        "GARMIN_MCP_HOST",
+        "GARMIN_MCP_PORT",
+        "GARMIN_MCP_HTTP_TOKEN",
+        "GARMIN_MCP_STATELESS_HTTP",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GARMIN_MCP_TRANSPORT", transport)
+
+
+def test_main_multi_user_http_skips_env_login_and_reports_users(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "multi"))
+    users.add_user("alice")
+    users.add_user("bob", is_cn=True)
+    _http_env(monkeypatch)
+    # Legacy credential env is ignored in multi-user mode, even if malformed.
+    monkeypatch.setenv("GARMIN_EMAIL", "legacy@example.com")
+    monkeypatch.setenv("GARMIN_EMAIL_FILE", str(tmp_path / "missing-email"))
+    init_api = Mock()
+    monkeypatch.setattr(garmin_mcp, "init_api", init_api)
+    built = {}
+
+    def capture_run(self, **kwargs):
+        built["app"] = self.streamable_http_app()
+
+    monkeypatch.setattr(FastMCP, "run", capture_run)
+
+    garmin_mcp.main()
+
+    init_api.assert_not_called()
+    proxy = activity_management.garmin_client
+    assert isinstance(proxy, user_clients.RoutingGarminProxy)
+    assert proxy.manager is not None
+    assert proxy.manager.store.snapshot().keys() == {"alice", "bob"}
+
+    with TestClient(built["app"]) as client:
+        health = client.get("/healthz")
+        ready = client.get("/readyz")
+
+    assert health.status_code == 200 and health.text == "ok"
+    assert ready.status_code == 200
+    assert ready.json() == {
+        "status": "ready",
+        "mode": "multi-user",
+        "users": 2,
+    }
+    err = capsys.readouterr().err
+    assert "Multi-user HTTP mode" in err
+    assert "per-user API key" in err
+
+
+def test_main_legacy_http_keeps_login_readiness_payload(monkeypatch, tmp_path):
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "empty"))
+    _http_env(monkeypatch)
+    monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
+    built = {}
+
+    def capture_run(self, **kwargs):
+        built["app"] = self.streamable_http_app()
+
+    monkeypatch.setattr(FastMCP, "run", capture_run)
+
+    garmin_mcp.main()
+
+    proxy = activity_management.garmin_client
+    assert isinstance(proxy, user_clients.RoutingGarminProxy)
+    assert proxy.manager is None
+    with TestClient(built["app"]) as client:
+        ready = client.get("/readyz")
+    assert ready.status_code in (200, 503)
+    body = ready.json()
+    assert set(body) == {"status"}
+    assert body["status"] in ("pending", "ready", "failed")
+
+
+def test_main_stdio_keeps_legacy_login_even_with_users(monkeypatch, tmp_path):
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "users"))
+    users.add_user("alice")
+    for name in (
+        "GARMIN_MCP_TRANSPORT",
+        "GARMIN_MCP_HOST",
+        "GARMIN_MCP_PORT",
+        "GARMIN_MCP_HTTP_TOKEN",
+        "GARMIN_MCP_STATELESS_HTTP",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    called = threading.Event()
+
+    def fake_init_api(_email, _password):
+        called.set()
+        return Mock()
+
+    monkeypatch.setattr(garmin_mcp, "init_api", fake_init_api)
+    monkeypatch.setattr(FastMCP, "run", lambda _self, **_kwargs: None)
+
+    garmin_mcp.main()
+
+    assert called.wait(5), "stdio must still start the legacy env login"
+    assert activity_management.garmin_client.manager is None
+
+
+def test_multi_user_readiness_reports_error_for_broken_users_file(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "broken"))
+    users.add_user("alice")
+    store = users.UserStore()
+    broken = tmp_path / "broken" / "users.json"
+    broken.write_text("{broken")
+
+    status_code, body = garmin_mcp._multi_user_readiness(store)
+
+    assert status_code == 503
+    assert body["status"] == "failed"
+    assert body["mode"] == "multi-user"
+    assert "Invalid JSON" in body["error"]
