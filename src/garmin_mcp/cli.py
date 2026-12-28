@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser("serve", help="Run the MCP server (default)")
     commands.add_parser("auth", add_help=False, help="Authenticate or inspect tokens")
-    commands.add_parser("user", add_help=False, help="Manage users and API keys")
+    commands.add_parser("user", add_help=False, help="Manage users and OAuth login passwords")
     parser.parse_args(args)
 
     from garmin_mcp import main as server_main

@@ -1,14 +1,26 @@
-# TODO: многопользовательский HTTP MCP с API-ключами
+# TODO: многопользовательский HTTP MCP с OAuth
 
 Цель: переделать HTTP-сервер `garmin-mcp` в многопользовательский:
 
 - у каждого пользователя свой Garmin-аккаунт и свой набор OAuth-токенов;
-- доступ к MCP — по персональному API-ключу в `Authorization: Bearer <key>`;
+- доступ к MCP — по OAuth 2.1 (встроенный authorization server MCP SDK): клиент динамически регистрируется, пользователь входит на `/oauth/login` по имени и паролю, получает access/refresh-токены;
 - логин Garmin выполняется через CLI на сервере: `garmin-mcp user add <name>` + `garmin-mcp auth <name>`;
-- HTTP-авторизация — через встроенный механизм MCP SDK v2: `TokenVerifier` + `AuthSettings`;
-- старый однопользовательский режим (`stdio`, `GARMIN_MCP_HTTP_TOKEN`) сохраняется.
+- HTTP-авторизация — через встроенный механизм MCP SDK v2: `AuthSettings` + `OAuthAuthorizationServerProvider` (`auth_server_provider`);
+- однопользовательский режим (`stdio`) сохраняется; HTTP всегда работает через OAuth.
 
 `mcp` уже на последней версии `2.4.1` (`mcp>=2.4.1,<3`), обновление зависимостей и новые зависимости не требуются.
+
+## OAuth-авторизация (ветка `feat/oauth`, выполнено)
+
+- [x] Провайдер `GarminOAuthProvider` в `src/garmin_mcp/oauth.py` поверх `OAuthAuthorizationServerProvider`.
+- [x] Хранение клиентов, кодов и хешей access/refresh-токенов в `<GARMIN_MCP_DATA_DIR>/oauth.json` (`0600`, атомарная запись).
+- [x] Страница входа `/oauth/login` (GET/POST), проверка имени и пароля по `users.json`, PKCE и одноразовые коды.
+- [x] Ротация refresh-токенов, отзыв по grant, инвалидация токенов при удалении пользователя.
+- [x] `AuthSettings` с issuer/resource URL, DCR и revocation; `GARMIN_MCP_PUBLIC_URL` для внешнего HTTPS-адреса.
+- [x] Формат `users.json` обновлён до версии 2 (`password_sha256`); совместимость со старыми API-ключами удалена.
+- [x] Обновлены CLI (`rotate-password`), тесты, README и Docker Compose.
+
+Старые этапы ниже описывают исходную реализацию с API-ключами (история); ключи стали паролями входа в OAuth.
 
 ---
 
@@ -23,10 +35,10 @@
 - [x] Реализовать формат `users.json`:
   ```json
   {
-    "version": 1,
+    "version": 2,
     "users": {
       "alice": {
-        "key_sha256": "...",
+        "password_sha256": "...",
         "is_cn": false,
         "created_at": "2026-..."
       }

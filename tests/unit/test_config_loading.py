@@ -31,7 +31,7 @@ def clean_env(monkeypatch, tmp_path):
         "GARMIN_MCP_TRANSPORT",
         "GARMIN_MCP_HOST",
         "GARMIN_MCP_PORT",
-        "GARMIN_MCP_HTTP_TOKEN",
+        "GARMIN_MCP_PUBLIC_URL",
         "GARMIN_MCP_STATELESS_HTTP",
         "GARMIN_ENABLED_TOOLS",
         "GARMIN_DISABLED_TOOLS",

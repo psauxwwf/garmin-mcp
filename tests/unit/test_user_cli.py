@@ -19,12 +19,12 @@ def data_dir(monkeypatch, tmp_path):
 
 
 def _extract_key(output: str) -> str:
-    """Return the single long standalone API key line printed by the CLI."""
+    """Return the single long standalone login password line printed by the CLI."""
     for line in output.splitlines():
         candidate = line.strip()
         if len(candidate) >= 32 and " " not in candidate:
             return candidate
-    raise AssertionError(f"No API key found in output:\n{output}")
+    raise AssertionError(f"No login password found in output:\n{output}")
 
 
 class TestUserAdd:
@@ -40,13 +40,13 @@ class TestUserAdd:
         record = users.get_user("alice")
         assert record is not None
         assert record["is_cn"] is False
-        assert record["key_sha256"] == users.hash_key(key)
-        assert users.find_user_by_key(key) == "alice"
+        assert record["password_sha256"] == users.hash_password(key)
+        assert users.find_user_by_password(key) == "alice"
 
         raw = (data_dir / "users.json").read_text()
         assert key not in raw
-        assert record["key_sha256"] in raw
-        assert json.loads(raw)["version"] == 1
+        assert record["password_sha256"] in raw
+        assert json.loads(raw)["version"] == 2
         assert os.path.isdir(users.user_token_path("alice"))
 
     def test_add_is_cn_marks_region(self, data_dir, capsys):
@@ -105,11 +105,11 @@ class TestUserList:
 
         assert "garmin.com" in alice_line
         assert "yes" in alice_line
-        assert users.get_user("alice")["key_sha256"][:12] in alice_line
+        assert users.get_user("alice")["password_sha256"][:12] in alice_line
 
         assert "garmin.cn" in bob_line
         assert "no" in bob_line
-        assert users.get_user("bob")["key_sha256"][:12] in bob_line
+        assert users.get_user("bob")["password_sha256"][:12] in bob_line
 
         assert alice_key not in out
         assert bob_key not in out
@@ -120,20 +120,20 @@ class TestUserRotateKey:
         user_cli.main(["add", "alice"])
         old_key = _extract_key(capsys.readouterr().out)
 
-        user_cli.main(["rotate-key", "alice"])
+        user_cli.main(["rotate-password", "alice"])
         out = capsys.readouterr().out
         new_key = _extract_key(out)
 
         assert new_key != old_key
         assert out.count(new_key) == 1
-        assert "old key stops working immediately" in out.lower()
-        assert users.find_user_by_key(old_key) is None
-        assert users.find_user_by_key(new_key) == "alice"
+        assert "old login password stops working" in out.lower()
+        assert users.find_user_by_password(old_key) is None
+        assert users.find_user_by_password(new_key) == "alice"
         assert new_key not in (data_dir / "users.json").read_text()
 
     def test_rotate_unknown_exits_1(self, data_dir, capsys):
         with pytest.raises(SystemExit) as exc_info:
-            user_cli.main(["rotate-key", "ghost"])
+            user_cli.main(["rotate-password", "ghost"])
 
         assert exc_info.value.code == 1
         assert "Unknown user" in capsys.readouterr().err
@@ -172,7 +172,7 @@ class TestUserCliParser:
         assert exc_info.value.code == 0
         out = capsys.readouterr().out
         assert "usage: garmin-mcp user" in out
-        assert "rotate-key" in out
+        assert "rotate-password" in out
 
     @pytest.mark.parametrize("argv", [["bogus"], []])
     def test_unknown_or_missing_subcommand_exits_nonzero(self, argv, capsys):

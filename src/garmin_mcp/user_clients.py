@@ -6,8 +6,8 @@ resolves the target for each attribute access:
 
 * a real user subject -> lazily created per-user client from
   :class:`UserClientManager` (cached and wrapped in ``_GarminProxy``);
-* no token (stdio) or the synthetic ``default`` subject (legacy
-  ``GARMIN_MCP_HTTP_TOKEN``) -> the legacy single-user client.
+* no token (stdio) or the synthetic ``default`` subject -> the single-user
+  client configured from environment variables or saved tokens.
 
 The Garmin client is synchronous and not guaranteed to be thread-safe; each
 user gets its own lock so concurrent first requests create exactly one client
@@ -43,9 +43,9 @@ def get_current_subject() -> str | None:
     """Return the authenticated subject for the current request, if any.
 
     Multi-user HTTP requests carry the username in ``AccessToken.subject``.
-    Legacy single-user HTTP uses ``"default"`` and stdio has no access token;
-    callers treat both as the legacy/default account. Missing auth context or
-    an import problem degrades gracefully to ``None``.
+    Stdio has no access token; callers treat both no token and ``"default"`` as
+    the single-user account. Missing auth context or an import problem degrades
+    gracefully to ``None``.
     """
     try:
         token = get_access_token()
@@ -280,8 +280,8 @@ class UserClientManager:
 class RoutingGarminProxy:
     """Module-level ``garmin_client`` that routes by authenticated subject.
 
-    ``default_client`` serves stdio and legacy single-user HTTP (including the
-    synthetic ``"default"`` subject). Real usernames go through ``manager``.
+    ``default_client`` serves stdio and requests without a user subject (or with
+    the synthetic ``"default"`` subject). Real usernames go through ``manager``.
     The resolved target is a ``_GarminProxy`` so timeout and error-translation
     behavior is identical in both modes, including ``.client`` access.
     """
@@ -304,7 +304,7 @@ class RoutingGarminProxy:
 
     @property
     def default_proxy(self) -> Any:
-        """The proxy used for legacy/default requests."""
+        """The proxy used for single-user/default requests."""
         return self._default_proxy
 
     @property

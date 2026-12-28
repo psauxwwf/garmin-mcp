@@ -1,9 +1,9 @@
 """End-to-end HTTP integration tests for multi-user MCP routing.
 
 The real application built by ``garmin_mcp.main()`` is exercised through the
-Streamable HTTP ASGI endpoint with per-user bearer keys.  Garmin itself is
-replaced by a fake client class so no network or real token directory is
-touched.
+Streamable HTTP ASGI endpoint with per-user OAuth access tokens obtained via
+the embedded authorization server.  Garmin itself is replaced by a fake client
+class so no network or real token directory is touched.
 """
 
 import json
@@ -20,9 +20,15 @@ from mcp.types import TextContent
 
 import garmin_mcp
 from garmin_mcp import user_clients, users
+from tests.oauth_helpers import (
+    authorization_params,
+    parse_login_redirect,
+    parse_redirect,
+    pkce_pair,
+    registration_payload,
+)
 
 BASE_URL = "http://127.0.0.1:8765"
-LEGACY_TOKEN = "legacy-shared-token"
 ACCOUNTS = {
     "alice": "Alice Smith",
     "bob": "Bob Chen",
@@ -35,13 +41,12 @@ def _start_server(
     *,
     stateless,
     users_to_add=("alice", "bob"),
-    legacy_token=LEGACY_TOKEN,
 ):
     """Build the multi-user HTTP app through main() with mocked Garmin clients."""
     for name in (
-        "GARMIN_MCP_HTTP_TOKEN",
         "GARMIN_MCP_HOST",
         "GARMIN_MCP_PORT",
+        "GARMIN_MCP_PUBLIC_URL",
         "GARMIN_MCP_STATELESS_HTTP",
         "GARMIN_MCP_TRANSPORT",
         "GARMIN_MCP_CALL_TIMEOUT",
@@ -59,19 +64,17 @@ def _start_server(
         monkeypatch.delenv(name, raising=False)
 
     monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
-    keys = {
+    passwords = {
         name: users.add_user(name, is_cn=(name == "bob"))
         for name in users_to_add
     }
-    alice_key = keys.get("alice")
-    bob_key = keys.get("bob")
+    alice_password = passwords.get("alice")
+    bob_password = passwords.get("bob")
 
     monkeypatch.setenv("GARMIN_MCP_TRANSPORT", "streamable-http")
     monkeypatch.setenv("GARMIN_MCP_HOST", "127.0.0.1")
     monkeypatch.setenv("GARMIN_MCP_PORT", "8765")
     monkeypatch.setenv("GARMIN_MCP_STATELESS_HTTP", "true" if stateless else "false")
-    if legacy_token is not None:
-        monkeypatch.setenv("GARMIN_MCP_HTTP_TOKEN", legacy_token)
     # Keep the app small and fast: only the tool used by these tests registers.
     monkeypatch.setenv("GARMIN_ENABLED_TOOLS", "get_full_name")
 
@@ -122,9 +125,9 @@ def _start_server(
 
     return {
         "app": built["app"],
-        "alice_key": alice_key,
-        "bob_key": bob_key,
-        "keys": keys,
+        "alice_password": alice_password,
+        "bob_password": bob_password,
+        "passwords": passwords,
         "instances": instances,
     }
 
@@ -138,9 +141,58 @@ async def _raw_client(app):
         yield http
 
 
+async def _login(http, username, password, *, expect_status=200):
+    """Run DCR -> /authorize -> /oauth/login -> /token against the app."""
+    redirect_uri = "http://127.0.0.1:9999/callback"
+    registration = await http.post(
+        "/register", json=registration_payload(redirect_uri=redirect_uri)
+    )
+    assert registration.status_code == 201, registration.text
+    info = registration.json()
+    verifier, challenge = pkce_pair()
+    state = "test-state"
+    authorize = await http.get(
+        "/authorize",
+        params=authorization_params(
+            info["client_id"],
+            challenge=challenge,
+            state=state,
+            redirect_uri=redirect_uri,
+            resource=f"{BASE_URL}/mcp",
+        ),
+        follow_redirects=False,
+    )
+    assert authorize.status_code == 302, authorize.text
+    request_id = parse_login_redirect(authorize.headers["location"])
+    login = await http.post(
+        "/oauth/login",
+        data={"request_id": request_id, "username": username, "password": password},
+        follow_redirects=False,
+    )
+    if expect_status != 200:
+        assert login.status_code == expect_status, login.text
+        return login
+    assert login.status_code == 302, login.text
+    base, query = parse_redirect(login.headers["location"])
+    assert base == redirect_uri
+    assert query["state"][0] == state
+    token = await http.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": query["code"][0],
+            "redirect_uri": redirect_uri,
+            "client_id": info["client_id"],
+            "code_verifier": verifier,
+        },
+    )
+    assert token.status_code == 200, token.text
+    return token.json()
+
+
 @asynccontextmanager
-async def _keyed_transport(app, key):
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
+async def _keyed_transport(app, token):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app),
         base_url=BASE_URL,
@@ -152,8 +204,8 @@ async def _keyed_transport(app, key):
             yield streams
 
 
-async def _call_full_name(app, key):
-    async with Client(_keyed_transport(app, key), mode="legacy") as client:
+async def _call_full_name(app, token):
+    async with Client(_keyed_transport(app, token), mode="legacy") as client:
         result = await client.call_tool("get_full_name", {})
     assert not result.is_error
     content = result.content[0]
@@ -163,7 +215,7 @@ async def _call_full_name(app, key):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stateless", [True, False])
-async def test_multi_user_http_routes_tools_by_api_key(
+async def test_multi_user_http_routes_tools_by_oauth_token(
     monkeypatch, tmp_path, stateless
 ):
     server = _start_server(monkeypatch, tmp_path, stateless=stateless)
@@ -173,16 +225,13 @@ async def test_multi_user_http_routes_tools_by_api_key(
         async with _raw_client(app) as http:
             health = await http.get("/healthz")
             ready = await http.get("/readyz")
+            alice = await _login(http, "alice", server["alice_password"])
+            bob = await _login(http, "bob", server["bob_password"])
             anonymous = await http.post("/mcp", json={})
-            wrong_key = await http.post(
+            wrong_token = await http.post(
                 "/mcp",
                 json={},
-                headers={"Authorization": "Bearer not-a-real-key"},
-            )
-            legacy = await http.post(
-                "/mcp",
-                json={},
-                headers={"Authorization": f"Bearer {LEGACY_TOKEN}"},
+                headers={"Authorization": "Bearer not-a-real-token"},
             )
 
         assert health.status_code == 200 and health.text == "ok"
@@ -194,15 +243,15 @@ async def test_multi_user_http_routes_tools_by_api_key(
         }
         assert anonymous.status_code == 401
         assert anonymous.headers["WWW-Authenticate"].startswith("Bearer")
-        assert wrong_key.status_code == 401
-        # Users exist, so the legacy shared token must be ignored over HTTP.
-        assert legacy.status_code == 401
+        assert wrong_token.status_code == 401
 
-        assert await _call_full_name(app, server["alice_key"]) == "Alice Smith"
-        assert await _call_full_name(app, server["bob_key"]) == "Bob Chen"
+        alice_token = alice["access_token"]
+        bob_token = bob["access_token"]
+        assert await _call_full_name(app, alice_token) == "Alice Smith"
+        assert await _call_full_name(app, bob_token) == "Bob Chen"
         # Repeated calls keep their routing and reuse the cached client.
-        assert await _call_full_name(app, server["alice_key"]) == "Alice Smith"
-        assert await _call_full_name(app, server["bob_key"]) == "Bob Chen"
+        assert await _call_full_name(app, alice_token) == "Alice Smith"
+        assert await _call_full_name(app, bob_token) == "Bob Chen"
 
     instances = server["instances"]
     assert [(client.username, client.is_cn) for client in instances] == [
@@ -217,27 +266,39 @@ async def test_multi_user_http_routes_tools_by_api_key(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stateless", [True, False])
-async def test_key_rotation_and_user_removal_hot_reload_over_http(
+async def test_password_rotation_and_user_removal_hot_reload_over_http(
     monkeypatch, tmp_path, stateless
 ):
     server = _start_server(monkeypatch, tmp_path, stateless=stateless)
     app = server["app"]
 
     async with app.router.lifespan_context(app):
-        assert await _call_full_name(app, server["alice_key"]) == "Alice Smith"
-        assert await _call_full_name(app, server["bob_key"]) == "Bob Chen"
+        async with _raw_client(app) as http:
+            alice = await _login(http, "alice", server["alice_password"])
+            bob = await _login(http, "bob", server["bob_password"])
 
-        rotated_key = users.rotate_key("alice")
+        alice_token = alice["access_token"]
+        bob_token = bob["access_token"]
+        assert await _call_full_name(app, alice_token) == "Alice Smith"
+        assert await _call_full_name(app, bob_token) == "Bob Chen"
+
+        rotated_password = users.rotate_password("alice")
 
         async with _raw_client(app) as http:
+            old_login = await _login(
+                http, "alice", server["alice_password"], expect_status=401
+            )
+            rotated = await _login(http, "alice", rotated_password)
+            # Existing access tokens remain valid after a password rotation.
             old_alice = await http.post(
                 "/mcp",
                 json={},
-                headers={"Authorization": f"Bearer {server['alice_key']}"},
+                headers={"Authorization": f"Bearer {alice_token}"},
             )
-        assert old_alice.status_code == 401
-
-        assert await _call_full_name(app, rotated_key) == "Alice Smith"
+        assert old_login.status_code == 401
+        assert old_alice.status_code != 401
+        alice_token = rotated["access_token"]
+        assert await _call_full_name(app, alice_token) == "Alice Smith"
 
         users.remove_user("bob")
 
@@ -245,7 +306,7 @@ async def test_key_rotation_and_user_removal_hot_reload_over_http(
             removed_bob = await http.post(
                 "/mcp",
                 json={},
-                headers={"Authorization": f"Bearer {server['bob_key']}"},
+                headers={"Authorization": f"Bearer {bob_token}"},
             )
             ready = await http.get("/readyz")
         assert removed_bob.status_code == 401
@@ -256,8 +317,8 @@ async def test_key_rotation_and_user_removal_hot_reload_over_http(
             "users": 1,
         }
 
-        # Alice's rotated key still routes to her cached client.
-        assert await _call_full_name(app, rotated_key) == "Alice Smith"
+        # Alice's rotated OAuth token still routes to her cached client.
+        assert await _call_full_name(app, alice_token) == "Alice Smith"
 
     instances = server["instances"]
     assert [(client.username, client.is_cn) for client in instances] == [
@@ -279,7 +340,6 @@ async def test_first_user_added_after_closed_start_enables_auth_and_routes(
         tmp_path,
         stateless=stateless,
         users_to_add=(),
-        legacy_token=None,
     )
     app = server["app"]
 
@@ -288,12 +348,13 @@ async def test_first_user_added_after_closed_start_enables_auth_and_routes(
             while_closed = await http.post("/mcp", json={})
         assert while_closed.status_code == 401
 
-        alice_key = users.add_user("alice", is_cn=False)
+        alice_password = users.add_user("alice", is_cn=False)
         async with _raw_client(app) as http:
             anonymous = await http.post("/mcp", json={})
             wrong = await http.post(
                 "/mcp", json={}, headers={"Authorization": "Bearer nope"}
             )
+            alice = await _login(http, "alice", alice_password)
             ready = await http.get("/readyz")
         assert anonymous.status_code == 401
         assert wrong.status_code == 401
@@ -303,7 +364,7 @@ async def test_first_user_added_after_closed_start_enables_auth_and_routes(
             "users": 1,
         }
 
-        assert await _call_full_name(app, alice_key) == "Alice Smith"
+        assert await _call_full_name(app, alice["access_token"]) == "Alice Smith"
 
     instances = server["instances"]
     assert [(client.username, client.is_cn) for client in instances] == [

@@ -1,8 +1,8 @@
-"""Durable multi-user API key and credential store.
+"""Durable multi-user login-password and credential store.
 
-Each user gets a random bearer key (stored only as a SHA-256 hex digest in
-``users.json``) and a private token directory ``users/<name>`` where
-garminconnect keeps that user's OAuth tokens. ``users.json`` is written
+Each user gets a random OAuth login password (stored only as a SHA-256 hex
+digest in ``users.json``) and a private token directory ``users/<name>`` where
+garminconnect keeps that user's Garmin OAuth tokens. ``users.json`` is written
 atomically and both the data directory and the files inside it are owner-only.
 """
 
@@ -25,7 +25,7 @@ DEFAULT_DATA_DIR = "~/.garmin-mcp"
 USERNAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
-STORE_VERSION = 1
+STORE_VERSION = 2
 
 
 def get_data_dir() -> str:
@@ -55,9 +55,9 @@ def validate_username(name: str) -> str:
     return name
 
 
-def hash_key(key: str) -> str:
-    """Return the SHA-256 hex digest of an API key."""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+def hash_password(password: str) -> str:
+    """Return the SHA-256 hex digest of an OAuth login password."""
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
 
 def _validate_users(users: object) -> dict[str, dict]:
@@ -72,7 +72,7 @@ def _validate_users(users: object) -> dict[str, dict]:
         if not isinstance(record, dict):
             raise ValueError(f"Record for user {name!r} must be a JSON object")
 
-        expected = {"key_sha256", "is_cn", "created_at"}
+        expected = {"password_sha256", "is_cn", "created_at"}
         missing = expected - record.keys()
         if missing:
             raise ValueError(
@@ -86,10 +86,10 @@ def _validate_users(users: object) -> dict[str, dict]:
                 + ", ".join(sorted(extra))
             )
 
-        key_sha256 = record["key_sha256"]
-        if not isinstance(key_sha256, str) or not _SHA256_PATTERN.fullmatch(key_sha256):
+        password_sha256 = record["password_sha256"]
+        if not isinstance(password_sha256, str) or not _SHA256_PATTERN.fullmatch(password_sha256):
             raise ValueError(
-                f"Record for user {name!r} has invalid 'key_sha256': "
+                f"Record for user {name!r} has invalid 'password_sha256': "
                 "expected 64 lowercase hex characters"
             )
 
@@ -106,14 +106,14 @@ def _validate_users(users: object) -> dict[str, dict]:
                 "expected a non-empty string"
             )
 
-        if key_sha256 in seen_hashes:
+        if password_sha256 in seen_hashes:
             raise ValueError(
-                f"Duplicate key hash shared by users "
-                f"{seen_hashes[key_sha256]!r} and {name!r}"
+                f"Duplicate password hash shared by users "
+                f"{seen_hashes[password_sha256]!r} and {name!r}"
             )
-        seen_hashes[key_sha256] = name
+        seen_hashes[password_sha256] = name
         normalized[name] = {
-            "key_sha256": key_sha256,
+            "password_sha256": password_sha256,
             "is_cn": is_cn,
             "created_at": created_at,
         }
@@ -233,16 +233,16 @@ def user_token_path(name: str) -> str:
 
 
 def add_user(name: str, is_cn: bool = False) -> str:
-    """Create a user, its token directory, and return the plaintext key once."""
+    """Create a user, its token directory, and return the plaintext password once."""
     validate_username(name)
     users_path = get_users_file()
     users = _load_users_from_path(users_path)
     if name in users:
         raise ValueError(f"User {name!r} already exists")
 
-    key = secrets.token_urlsafe(32)
+    password = secrets.token_urlsafe(32)
     users[name] = {
-        "key_sha256": hash_key(key),
+        "password_sha256": hash_password(password),
         "is_cn": bool(is_cn),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -251,20 +251,20 @@ def add_user(name: str, is_cn: bool = False) -> str:
     _ensure_private_dir(os.path.dirname(token_dir))
     _ensure_private_dir(token_dir)
     _save_users_to_path(users_path, users)
-    return key
+    return password
 
 
-def rotate_key(name: str) -> str:
-    """Replace a user's key, returning the new plaintext key once."""
+def rotate_password(name: str) -> str:
+    """Replace a user's OAuth login password, returning it once."""
     users_path = get_users_file()
     users = _load_users_from_path(users_path)
     if name not in users:
         raise KeyError(f"Unknown user: {name}")
 
-    key = secrets.token_urlsafe(32)
-    users[name]["key_sha256"] = hash_key(key)
+    password = secrets.token_urlsafe(32)
+    users[name]["password_sha256"] = hash_password(password)
     _save_users_to_path(users_path, users)
-    return key
+    return password
 
 
 def remove_user(name: str) -> None:
@@ -281,13 +281,13 @@ def remove_user(name: str) -> None:
         shutil.rmtree(token_dir)
 
 
-def find_user_by_key(key: str) -> str | None:
-    """Return the username whose stored key hash matches ``key``, else None."""
-    if not key:
+def find_user_by_password(password: str) -> str | None:
+    """Return the username whose stored password hash matches, else None."""
+    if not password:
         return None
-    digest = hash_key(key)
+    digest = hash_password(password)
     for name, record in load_users().items():
-        if hmac.compare_digest(record["key_sha256"], digest):
+        if hmac.compare_digest(record["password_sha256"], digest):
             return name
     return None
 
@@ -362,13 +362,13 @@ class UserStore:
             record = self._users.get(name)
             return copy.deepcopy(record) if record is not None else None
 
-    def find_by_key(self, key: str) -> str | None:
-        """Return the cached username matching ``key``, or None."""
-        if not key:
+    def find_by_password(self, password: str) -> str | None:
+        """Return the cached username matching ``password``, or None."""
+        if not password:
             return None
-        digest = hash_key(key)
+        digest = hash_password(password)
         with self._lock:
             for name, record in self._users.items():
-                if hmac.compare_digest(record["key_sha256"], digest):
+                if hmac.compare_digest(record["password_sha256"], digest):
                     return name
             return None

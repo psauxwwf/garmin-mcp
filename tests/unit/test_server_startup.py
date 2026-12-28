@@ -184,7 +184,7 @@ def _http_env(monkeypatch, transport="streamable-http"):
     for name in (
         "GARMIN_MCP_HOST",
         "GARMIN_MCP_PORT",
-        "GARMIN_MCP_HTTP_TOKEN",
+        "GARMIN_MCP_PUBLIC_URL",
         "GARMIN_MCP_STATELESS_HTTP",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -231,7 +231,8 @@ def test_main_multi_user_http_skips_env_login_and_reports_users(
     }
     err = capsys.readouterr().err
     assert "Multi-user HTTP mode" in err
-    assert "per-user API key" in err
+    assert "OAuth issuer" in err
+    assert "oauth/login" in err
 
 
 def test_main_legacy_http_keeps_login_readiness_payload(monkeypatch, tmp_path):
@@ -267,7 +268,7 @@ def test_main_stdio_keeps_legacy_login_even_with_users(monkeypatch, tmp_path):
         "GARMIN_MCP_TRANSPORT",
         "GARMIN_MCP_HOST",
         "GARMIN_MCP_PORT",
-        "GARMIN_MCP_HTTP_TOKEN",
+        "GARMIN_MCP_PUBLIC_URL",
         "GARMIN_MCP_STATELESS_HTTP",
     ):
         monkeypatch.delenv(name, raising=False)

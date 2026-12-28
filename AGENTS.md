@@ -77,7 +77,8 @@ src/garmin_mcp/
 ├── devices.py                  # Device information
 ├── gear_management.py          # Gear tracking
 ├── health_wellness.py          # Health metrics (steps, HR, sleep, etc.)
-├── http_auth.py                # HTTP auth via MCP SDK TokenVerifier (multi-user keys + legacy token)
+├── http_auth.py                # HTTP OAuth settings, public URL/resource helpers
+├── oauth.py                    # Built-in OAuth 2.1 provider + /oauth/login page (persisted state)
 ├── local_time.py               # Local time zone handling for timestamps
 ├── nutrition.py                # Nutrition and food logging
 ├── swimming.py                 # Pool swim workout construction
@@ -85,10 +86,10 @@ src/garmin_mcp/
 ├── tool_profiles.py            # Named subsets of registered tools
 ├── token_utils.py              # OAuth token management utilities
 ├── training.py                 # Training and performance metrics
-├── user_cli.py                 # `garmin-mcp user ...` CLI (add/list/rotate-key/remove)
+├── user_cli.py                 # `garmin-mcp user ...` CLI (add/list/rotate-password/remove)
 ├── user_clients.py             # Per-user Garmin client manager and routing proxy
 ├── user_profile.py             # User account information
-├── users.py                    # Multi-user store (users.json, API-key hashes, token dirs)
+├── users.py                    # Multi-user store (users.json, login-password hashes, token dirs)
 ├── weight_management.py        # Weight and body composition
 ├── womens_health.py            # Women's health tracking
 ├── workout_analysis.py         # Workout structure validation and totals
@@ -166,8 +167,8 @@ The main server uses MCP SDK v2's `MCPServer` and:
 4. Handles authentication (including MFA)
 
 Two runtime modes exist:
-- **Legacy single-user** (stdio, or HTTP without configured users): one Garmin account from env vars or `GARMINTOKENS`; optional `GARMIN_MCP_HTTP_TOKEN` shared secret.
-- **Multi-user HTTP** (active when `users.json` in `GARMIN_MCP_DATA_DIR` has users, default data dir `~/.garmin-mcp`): SDK `TokenVerifier` maps `Authorization: Bearer <key>` to a user; `user_clients.py` lazily logs in and routes tool calls to that user's Garmin client and token dir. `/readyz` reports `mode: "multi-user"`.
+- **Single-user stdio** (no users needed): one Garmin account from env vars or `GARMINTOKENS`. HTTP transports always use OAuth and start closed (`401`) until a user is configured.
+- **Multi-user HTTP** (active when `users.json` in `GARMIN_MCP_DATA_DIR` has users, default data dir `~/.garmin-mcp`): the server embeds an OAuth 2.1 authorization server via the MCP SDK's `AuthSettings` + `auth_server_provider`; `oauth.py` implements the provider, persists clients/hashed tokens in `oauth.json`, and serves the `/oauth/login` page where users sign in with their username and login password (the secret from `garmin-mcp user add`). Access tokens carry the username as `AccessToken.subject`; `user_clients.py` lazily logs in and routes tool calls to that user's Garmin client and token dir. `/readyz` reports `mode: "multi-user"`. `GARMIN_MCP_PUBLIC_URL` sets the OAuth issuer and is required on non-loopback binds.
 
 ## Authentication
 
@@ -178,7 +179,7 @@ Garmin credentials are read from environment variables:
 For accounts with MFA enabled, use the pre-authentication CLI before starting the MCP server:
 
 ```bash
-garmin-mcp auth              # legacy single-user login (garmin-mcp-auth is an alias)
+garmin-mcp auth              # single-user login (garmin-mcp-auth is an alias)
 ```
 
 This saves OAuth tokens to `~/.garminconnect` so the MCP server can start without an interactive terminal. Token utilities are in [token_utils.py](src/garmin_mcp/token_utils.py).
@@ -187,14 +188,14 @@ For multi-user HTTP, set `GARMIN_MCP_DATA_DIR` (default `~/.garmin-mcp`) and man
 
 ```bash
 export GARMIN_MCP_DATA_DIR=~/.garmin-mcp
-garmin-mcp user add alice [--is-cn]   # prints API key once
+garmin-mcp user add alice [--is-cn]   # prints OAuth login password once
 garmin-mcp user list
-garmin-mcp user rotate-key alice      # old key stops working immediately
+garmin-mcp user rotate-password alice # new OAuth login password
 garmin-mcp user remove alice          # also removes tokens
 garmin-mcp auth alice [--verify|--diagnose|--force-reauth]
 ```
 
-`users.json` stores SHA-256 key hashes (`0600`) and per-user tokens live in `users/<name>/garmin_tokens.json` (dir `0700`). The server hot-reloads `users.json` on change.
+`users.json` stores SHA-256 login-password hashes (`0600`), `oauth.json` stores registered OAuth clients and hashed tokens (`0600`), and per-user Garmin tokens live in `users/<name>/garmin_tokens.json` (dir `0700`). The server hot-reloads `users.json` on change; removing a user invalidates their OAuth tokens.
 
 ## Development Guidelines
 
@@ -254,9 +255,11 @@ task test:e2e
 Keep these tests updated when changing users, CLI or HTTP auth:
 
 - `tests/unit/test_users.py` — user store: add/list/rotate/remove, hashed keys, file permissions, username validation, corrupt/missing `users.json`, `mtime` hot-reload.
-- `tests/unit/test_user_cli.py` — `garmin-mcp user ...` dispatch, `garmin-mcp auth <name>` token path/`is_cn`, unknown user, legacy `auth` without name.
+- `tests/unit/test_user_cli.py` — `garmin-mcp user ...` dispatch, `garmin-mcp auth <name>` token path/`is_cn`, unknown user, single-user `auth` without name.
 - `tests/unit/test_user_clients.py` — per-subject client routing, default client without token, caching, uncached login errors, per-user locks.
-- `tests/unit/test_http_bearer_token.py` — SDK `401`/`WWW-Authenticate`, valid/unknown user keys, legacy `GARMIN_MCP_HTTP_TOKEN`, open `/healthz` and `/readyz`, warning behavior.
+- `tests/unit/test_http_bearer_token.py` — OAuth metadata, `401`/`WWW-Authenticate`, full DCR + login + PKCE token flow, open `/healthz` and `/readyz`, startup warnings.
+- `tests/unit/test_oauth_provider.py` — provider persistence, hashed token storage, refresh rotation/revocation, login errors, user removal.
+- `tests/oauth_helpers.py` — shared helpers for driving the OAuth flow in tests.
 - Integration tests cover HTTP requests with multiple users and isolated Garmin clients.
 
 Isolate `GARMIN_MCP_DATA_DIR` with `tmp_path` in tests that touch the user store.
@@ -350,7 +353,7 @@ Read the installed method's response handling and check captured fixtures. The G
 
 ### Authentication issues
 
-For MFA accounts, run `garmin-mcp auth` (or legacy `garmin-mcp-auth`) first to pre-authenticate and save tokens. In multi-user mode run `garmin-mcp auth <name>` with the server's `GARMIN_MCP_DATA_DIR`.
+For MFA accounts, run `garmin-mcp auth` (or `garmin-mcp-auth`) first to pre-authenticate and save tokens. In multi-user mode run `garmin-mcp auth <name>` with the server's `GARMIN_MCP_DATA_DIR`.
 
 Check logs at:
 - macOS: `~/Library/Logs/Claude/mcp-server-garmin.log`

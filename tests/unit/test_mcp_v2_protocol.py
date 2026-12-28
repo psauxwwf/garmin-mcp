@@ -37,7 +37,6 @@ def test_main_passes_transport_options_to_mcp_v2(monkeypatch, transport, tmp_pat
     monkeypatch.setenv("GARMIN_MCP_PORT", "9876")
     monkeypatch.setenv("GARMIN_MCP_STATELESS_HTTP", "true")
     monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.delenv("GARMIN_MCP_HTTP_TOKEN", raising=False)
     monkeypatch.delenv("GARMIN_MCP_SSL_CERTFILE", raising=False)
     monkeypatch.delenv("GARMIN_MCP_SSL_KEYFILE", raising=False)
     monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
@@ -65,7 +64,6 @@ def test_main_serves_https_when_certificates_are_configured(
     monkeypatch.setenv("GARMIN_MCP_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("GARMIN_MCP_SSL_CERTFILE", "/certs/fullchain.pem")
     monkeypatch.setenv("GARMIN_MCP_SSL_KEYFILE", "/certs/privkey.pem")
-    monkeypatch.delenv("GARMIN_MCP_HTTP_TOKEN", raising=False)
     monkeypatch.setattr(garmin_mcp, "init_api", lambda _email, _password: Mock())
     monkeypatch.setattr(
         MCPServer, "run", lambda self, **kwargs: pytest.fail("plain run() called")

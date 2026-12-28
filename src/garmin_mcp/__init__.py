@@ -25,6 +25,7 @@ from garminconnect import (
 # Import all modules
 from garmin_mcp import token_utils
 from garmin_mcp import http_auth
+from garmin_mcp import oauth
 from garmin_mcp import users
 from garmin_mcp import activity_management
 from garmin_mcp import health_wellness
@@ -482,8 +483,8 @@ def _multi_user_readiness(store) -> tuple[int, dict]:
 def _http_readiness(store, multi_user_http: bool, pending_client) -> tuple[int, dict]:
     """Readiness for an HTTP server that may gain its first user after startup.
 
-    A server started in legacy mode keeps its legacy login readiness until a
-    user appears in users.json (hot-add via ``garmin-mcp user add``), after
+    A server started without users keeps its single-user login readiness until
+    a user appears in users.json (hot-add via ``garmin-mcp user add``), after
     which it reports multi-user readiness. Servers started with users stay
     multi-user even if every user is later removed.
     """
@@ -493,7 +494,7 @@ def _http_readiness(store, multi_user_http: bool, pending_client) -> tuple[int, 
         store.reload_if_changed()
     except ValueError:
         # users.json appeared or was rewritten and is unreadable: report the
-        # parse error as a failed multi-user readiness instead of legacy state.
+        # parse error as a failed multi-user readiness instead of single-user state.
         return _multi_user_readiness(store)
     if store.snapshot():
         return _multi_user_readiness(store)
@@ -863,24 +864,30 @@ def main():
         print(str(exc), file=sys.stderr)
         sys.exit(1)
 
-    # HTTP bearer auth and the multi-user mode decision happen before Garmin
+    # HTTP OAuth and the multi-user mode decision happen before Garmin
     # login: when users.json has users, each request logs into that user's
     # account lazily and no env-account login runs at startup.
     http_store = None
-    http_token = None
     http_users_configured = False
-    http_auth_enabled = False
     multi_user_http = False
+    public_url = None
+    resource_url = None
+    oauth_provider = None
     if transport != "stdio":
         try:
             http_store = users.UserStore()
             http_users_configured = bool(http_store.snapshot())
+            public_url = http_auth.resolve_public_url(http_host, http_port)
+            resource_url = http_auth.resource_url(public_url, transport)
+            oauth_provider = oauth.GarminOAuthProvider(
+                http_store,
+                issuer_url=public_url,
+                resource_url=resource_url,
+            )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             sys.exit(1)
         multi_user_http = http_users_configured
-        http_token = http_auth.resolve_http_token()
-        http_auth_enabled = http_auth.auth_is_configured(http_store, http_token)
 
     # Legacy/stdio mode reads the env account at startup; multi-user HTTP
     # ignores GARMIN_EMAIL/GARMIN_PASSWORD entirely.
@@ -893,7 +900,7 @@ def main():
             print(str(exc), file=sys.stderr)
             sys.exit(1)
 
-    # Start legacy Garmin login in the background so it never blocks the MCP
+    # Start the single-user Garmin login in the background so it never blocks the MCP
     # handshake (issue #255). Tool calls block on it individually instead,
     # through _GarminProxy -> _PendingGarminClient, once they're actually
     # invoked. 90s comfortably covers a normal slow login while still
@@ -904,14 +911,14 @@ def main():
         pending_client.fail(
             RuntimeError(
                 "No default Garmin account is configured in multi-user HTTP mode; "
-                "send a per-user API key."
+                "sign in via OAuth as a configured user."
             )
         )
     else:
         pending_client.start(lambda: init_api(email, password))
 
     default_client = _GarminProxy(pending_client)
-    # Every HTTP transport gets a manager even when it starts in legacy mode:
+    # Every HTTP transport gets a manager even when it starts without users:
     # adding the first user with `garmin-mcp user add` on a running server then
     # routes that user's requests to their own lazily created client. Real
     # subjects use the manager; no token / "default" still uses default_client.
@@ -943,14 +950,16 @@ def main():
 
     # Create the MCP app, wrapped so the env-var filter can drop tools.
     # MCP v2 receives HTTP transport options at run time, not construction.
-    # HTTP transports always get a token verifier so they start closed (401)
-    # until a user or GARMIN_MCP_HTTP_TOKEN is configured, and a hot-added
-    # first user is accepted without a restart.
+    # HTTP transports always get the OAuth provider so they start closed (401)
+    # until a user is configured, and a hot-added first user is accepted
+    # without a restart.
     if transport != "stdio" and http_store is not None:
+        assert public_url is not None and resource_url is not None
+        assert oauth_provider is not None
         fastmcp = MCPServer(
             "Garmin Connect v1.0",
-            auth=http_auth.build_auth_settings(http_host, http_port),
-            token_verifier=http_auth.GarminTokenVerifier(http_store, http_token),
+            auth=http_auth.build_auth_settings(public_url, resource_url),
+            auth_server_provider=oauth_provider,
         )
     else:
         fastmcp = MCPServer("Garmin Connect v1.0")
@@ -1024,14 +1033,18 @@ def main():
         from starlette.requests import Request
         from starlette.responses import JSONResponse, PlainTextResponse
 
+        # OAuth browser login page (custom routes stay unauthenticated).
+        assert oauth_provider is not None
+        oauth.register_login_route(fastmcp, oauth_provider)
+
         # Liveness: the process is up and serving HTTP.
         @fastmcp.custom_route("/healthz", methods=["GET"])
         async def healthz(_request: "Request") -> "PlainTextResponse":
             return PlainTextResponse("ok")
 
-        # Readiness: legacy mode waits for the background Garmin login;
-        # multi-user mode is ready once users.json loads. A legacy-started
-        # server switches to multi-user readiness after a hot-add.
+        # Readiness: single-user mode waits for the background Garmin login;
+        # multi-user mode is ready once users.json loads. A server started
+        # without users switches to multi-user readiness after a hot-add.
         @fastmcp.custom_route("/readyz", methods=["GET"])
         async def readyz(_request: "Request") -> "JSONResponse":
             status_code, body = _http_readiness(
@@ -1039,24 +1052,18 @@ def main():
             )
             return JSONResponse(body, status_code=status_code)
 
-        # With auth enabled the SDK protects the MCP routes while custom routes
-        # (/healthz, /readyz) stay open. Without users or a legacy token the
-        # endpoint is open, which is fine on loopback and dangerous anywhere else.
-        if http_auth_enabled:
-            if http_users_configured:
-                user_count = len(http_store.snapshot()) if http_store is not None else 0
-                print(
-                    f"Multi-user HTTP mode: {user_count} user(s) configured; "
-                    "HTTP requests must send 'Authorization: Bearer <key>' "
-                    "(a per-user API key); /healthz and /readyz stay open.",
-                    file=sys.stderr,
-                )
-            else:
-                print(
-                    "HTTP requests must send 'Authorization: Bearer <GARMIN_MCP_HTTP_TOKEN>'; "
-                    "/healthz and /readyz stay open.",
-                    file=sys.stderr,
-                )
+        # The SDK OAuth middleware protects the MCP routes (401 without a token)
+        # while custom routes (/healthz, /readyz) stay open. With no users
+        # configured, every MCP request stays closed (401) until a user is added.
+        if http_users_configured:
+            user_count = len(http_store.snapshot()) if http_store is not None else 0
+            print(
+                f"Multi-user HTTP mode: {user_count} user(s) configured; "
+                f"OAuth issuer {public_url} (login page: {public_url}/oauth/login); "
+                "MCP requests require an OAuth access token; "
+                "/healthz and /readyz stay open.",
+                file=sys.stderr,
+            )
         elif not http_auth.is_loopback(http_host):
             print(http_auth.exposure_warning(http_host, http_port), file=sys.stderr)
 

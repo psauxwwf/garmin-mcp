@@ -1,34 +1,33 @@
-"""Bearer authentication for the HTTP transports via MCP SDK TokenVerifier.
+"""HTTP OAuth configuration helpers for the MCP SDK auth integration.
 
-GARMIN_MCP_TRANSPORT=streamable-http|sse serves full read/write access to the
-Garmin account.  When users exist in ``users.json`` (managed by
-``garmin-mcp user ...`` under ``GARMIN_MCP_DATA_DIR``), every request must carry
-that user's API key as ``Authorization: Bearer <key>``.  Without configured
-users, the legacy shared secret ``GARMIN_MCP_HTTP_TOKEN`` may be used instead.
-If neither is configured, the HTTP transport still starts but starts closed:
-every MCP request returns 401 until the first user is added or the legacy
-token is set.  The liveness and readiness probes stay open because they reveal
-nothing beyond "up" and "logged in".
+HTTP transports expose full read/write access to Garmin accounts.  The server
+acts as OAuth 2.1 authorization server for MCP clients using the ``mcp`` SDK's
+built-in auth support (``AuthSettings`` + an
+``OAuthAuthorizationServerProvider`` implemented in :mod:`garmin_mcp.oauth`).
+Clients discover the endpoints, register dynamically and obtain bearer access
+tokens through the browser login flow; those tokens are validated per request
+by the SDK and carry the username in ``AccessToken.subject``.
 
-The MCP SDK's built-in resource-server auth (``MCPServer(auth=..., token_verifier=...)``)
-validates each MCP request; custom routes such as ``/healthz`` and ``/readyz``
-remain unauthenticated.
+``GARMIN_MCP_PUBLIC_URL`` sets the externally visible base URL used as the
+OAuth issuer (for example ``https://garmin.example.com``).  It is required
+when binding beyond loopback because the OAuth issuer must be HTTPS; on
+loopback it defaults to ``http://<host>:<port>``.
 """
 
-import hmac
 import ipaddress
 import os
+from urllib.parse import urlparse
 
-from mcp.server.auth.provider import AccessToken, TokenVerifier
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
 
 from garmin_mcp import users
 
+OAUTH_SCOPE = "mcp"
 
-def resolve_http_token() -> str | None:
-    """Read GARMIN_MCP_HTTP_TOKEN; None when unset or blank."""
-    token = os.getenv("GARMIN_MCP_HTTP_TOKEN", "").strip()
-    return token or None
 
 
 def is_loopback(host: str) -> bool:
@@ -52,87 +51,73 @@ def _url_host(host: str) -> str:
     return host
 
 
-def build_auth_settings(host: str, port: int) -> AuthSettings:
-    """Build SDK auth settings for an HTTP bind address.
+def resolve_public_url(host: str, port: int) -> str:
+    """Return the externally visible base URL used as the OAuth issuer.
 
-    ``resource_server_url`` stays None: this server is a plain bearer-token
-    resource server with no OAuth authorization flow, so the SDK must not
-    advertise protected-resource metadata or require an OAuth resource.
+    Read ``GARMIN_MCP_PUBLIC_URL`` when set; otherwise use loopback
+    ``http://host:port``.  A non-loopback bind requires an explicit public URL
+    because RFC 8414 issuers must be HTTPS outside localhost.
     """
-    return AuthSettings(
-        issuer_url=f"http://{_url_host(host)}:{port}",
-        resource_server_url=None,
+    raw = os.getenv("GARMIN_MCP_PUBLIC_URL", "").strip()
+    if raw:
+        url = raw.rstrip("/")
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(
+                f"Invalid GARMIN_MCP_PUBLIC_URL {raw!r}: expected an absolute "
+                "http(s) URL such as https://garmin.example.com"
+            )
+        if (
+            parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+            or parsed.username
+            or parsed.password
+        ):
+            raise ValueError(
+                f"Invalid GARMIN_MCP_PUBLIC_URL {raw!r}: expected just the "
+                "scheme and host (no path, query, fragment, or credentials)"
+            )
+        if parsed.scheme != "https" and parsed.hostname not in (
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        ):
+            raise ValueError(
+                f"Invalid GARMIN_MCP_PUBLIC_URL {raw!r}: OAuth requires https "
+                "unless the host is localhost/127.0.0.1"
+            )
+        return f"{parsed.scheme}://{parsed.netloc}"
+    if is_loopback(host):
+        return f"http://{_url_host(host)}:{port}"
+    raise ValueError(
+        f"GARMIN_MCP_PUBLIC_URL is required when GARMIN_MCP_HOST={host!r} is "
+        "not a loopback address: set it to the externally reachable https URL "
+        "of this server, e.g. https://garmin.example.com"
     )
 
 
-class GarminTokenVerifier(TokenVerifier):
-    """Verify bearer tokens against multi-user API keys or the legacy token.
-
-    The active mode is decided per request from the current store contents:
-    if any users are configured, only their API keys are accepted and the
-    legacy token is ignored; otherwise the legacy shared secret is accepted.
-    With no users and no legacy token every request is rejected (401), including
-    a server that started closed and gains its first user later.
-    """
-
-    def __init__(
-        self,
-        store: users.UserStore | None = None,
-        legacy_token: str | None = None,
-    ):
-        if store is None:
-            # Resolve the users.json path once at construction so later env
-            # changes cannot point this verifier at a different store.
-            store = users.UserStore(os.path.abspath(users.get_users_file()))
-        self._store = store
-        normalized = (legacy_token or "").strip()
-        self._legacy_token = normalized or None
-
-    @property
-    def store(self) -> users.UserStore:
-        """The hot-reloading user store backing this verifier."""
-        return self._store
-
-    async def verify_token(self, token: str) -> AccessToken | None:
-        if not token or not token.strip():
-            return None
-
-        try:
-            self._store.reload_if_changed()
-        except ValueError:
-            # A corrupt/unreadable users.json changed on disk must deny access
-            # with a normal 401 instead of surfacing an unhandled 500; /readyz
-            # reports the parse error separately.
-            return None
-
-        if self._store.snapshot():
-            username = self._store.find_by_key(token)
-            if username is None:
-                return None
-            return AccessToken(
-                token=token,
-                client_id=username,
-                subject=username,
-                scopes=[],
-            )
-
-        if self._legacy_token is not None and hmac.compare_digest(
-            token, self._legacy_token
-        ):
-            return AccessToken(
-                token=token,
-                client_id="default",
-                subject="default",
-                scopes=[],
-            )
-
-        return None
+def resource_url(public_url: str, transport: str) -> str:
+    """Return the RFC 8707 resource identifier for an HTTP transport."""
+    path = "/mcp" if transport == "streamable-http" else "/sse"
+    return f"{public_url.rstrip('/')}{path}"
 
 
-def auth_is_configured(store: users.UserStore, legacy_token: str | None) -> bool:
-    """True when either configured users or a legacy shared token enable auth."""
-    store.reload_if_changed()
-    return bool(store.snapshot()) or legacy_token is not None
+def build_auth_settings(public_url: str, resource: str) -> AuthSettings:
+    """Build SDK auth settings for the embedded OAuth authorization server."""
+    return AuthSettings(
+        issuer_url=public_url,
+        resource_server_url=resource,
+        scopes_supported=[OAUTH_SCOPE],
+        client_registration_options=ClientRegistrationOptions(
+            enabled=True,
+            valid_scopes=[OAUTH_SCOPE],
+            default_scopes=[OAUTH_SCOPE],
+        ),
+        revocation_options=RevocationOptions(enabled=True),
+        validate_token_resource=True,
+    )
+
 
 
 def exposure_warning(host: str, port: int) -> str:
@@ -146,6 +131,6 @@ def exposure_warning(host: str, port: int) -> str:
         "HTTP authentication configured yet: every MCP request to port "
         f"{port} returns 401 until a user is added with "
         "'garmin-mcp user add <name>' (stored under GARMIN_MCP_DATA_DIR, default "
-        "~/.garmin-mcp), or the legacy GARMIN_MCP_HTTP_TOKEN is set. "
-        "A reverse proxy with its own authentication can also front the server."
+        "~/.garmin-mcp). Set GARMIN_MCP_PUBLIC_URL to the public https URL clients "
+        "use as the OAuth issuer."
     )

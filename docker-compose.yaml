@@ -1,15 +1,16 @@
 # Build the image from the prebuilt Nuitka executable.
 # Run `task build` first so dist/garmin-mcp exists, then create and authenticate
-# users (multi-user HTTP only; no legacy env-account fallback):
+# users:
 #   docker compose run --rm garmin-mcp user add alice
 #   docker compose run --rm garmin-mcp auth alice
 # then:
 #   docker compose up -d --build
 #
-# The service serves plain HTTP on port 80 inside the container, published on
-# 127.0.0.1:8000 by default. A reverse proxy on this host terminates TLS and
-# forwards to 127.0.0.1:8000 (or reaches garmin-mcp:80 over the shared
-# garmin-mcp network).
+# Set GARMIN_MCP_PUBLIC_URL to the public https URL clients use (for example
+# https://garmin.example.com); it becomes the OAuth issuer. The service serves
+# plain HTTP on port 80 inside the container, published on 127.0.0.1:8000 by
+# default. A reverse proxy on this host terminates TLS and forwards to
+# 127.0.0.1:8000 (or reaches garmin-mcp:80 over the shared garmin-mcp network).
 #
 # Direct TLS inside the container is optional and disabled by default. To
 # enable it, uncomment the SSL env vars and ./store/certs volume below and
@@ -42,9 +43,12 @@ services:
       # Optional direct TLS: Certbot certificate and private key.
       # - ./store/certs:/certs:ro
     environment:
-      # Persisted data dir: users.json (API-key hashes) and per-user tokens
-      # under users/<name>/garmin_tokens.json.
+      # Persisted data dir: users.json (login-password hashes), oauth.json
+      # (clients + hashed OAuth tokens) and per-user Garmin tokens under
+      # users/<name>/garmin_tokens.json.
       GARMIN_MCP_DATA_DIR: /data
+      # Public base URL used as the OAuth issuer (must be https for a real host).
+      GARMIN_MCP_PUBLIC_URL: "${GARMIN_MCP_PUBLIC_URL:?Set GARMIN_MCP_PUBLIC_URL to the public https URL of this server, e.g. https://garmin.example.com}"
       GARMIN_MCP_TRANSPORT: streamable-http
       # Must bind 0.0.0.0 inside the container so the published port and the
       # garmin-mcp network can reach it (host exposure is limited by ports: below).
@@ -82,7 +86,7 @@ services:
 #   docker compose run --rm garmin-mcp user add alice
 #   docker compose run --rm garmin-mcp auth alice
 #   docker compose run --rm garmin-mcp user list
-#   docker compose run --rm garmin-mcp user rotate-key alice
+#   docker compose run --rm garmin-mcp user rotate-password alice
 #   docker compose run --rm garmin-mcp user remove alice
 
 networks:

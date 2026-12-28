@@ -472,7 +472,7 @@ class TestUserClientManager:
         )
         first = manager.get_client("alice")
 
-        users.rotate_key("alice")
+        users.rotate_password("alice")
 
         assert manager.get_client("alice") is first
         assert len(created) == 1
